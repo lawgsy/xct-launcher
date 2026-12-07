@@ -152,7 +152,7 @@ pub async fn stream_local_llm(
                 error: Some(err_msg.clone()),
             },
         );
-        return Err(err_msg);
+        return Ok(());
     }
 
     let mut byte_stream = res.bytes_stream();

@@ -192,19 +192,23 @@ export function App() {
   };
 
   const switchMode = (nextMode?: LauncherMode) => {
-    setMode((prev) => {
-      const target = nextMode ?? (prev === "shell" ? "ai" : "shell");
-      setLogs((curr) => [
-        ...curr,
-        {
-          id: crypto.randomUUID(),
-          kind: "system",
-          text: `Mode switched to **${target.toUpperCase()}**`,
-        },
-      ]);
-      return target;
-    });
-    focusPromptInput();
+    const target: LauncherMode =
+      nextMode ?? (mode === "shell" ? "ai" : "shell");
+    if (target === mode) {
+      inputRef.current?.focus();
+      return;
+    }
+
+    setMode(target);
+    setLogs((prev) => [
+      ...prev,
+      {
+        id: crypto.randomUUID(),
+        kind: "system",
+        text: `Mode switched to **${target.toUpperCase()}**`,
+      },
+    ]);
+    inputRef.current?.focus();
   };
 
   const handleStopProcess = async () => {
@@ -333,7 +337,8 @@ export function App() {
       return;
     }
 
-    if (e.key === "Tab" || (e.ctrlKey && e.key.toLowerCase() === "m")) {
+    if ((e.altKey && e.key.toLowerCase() === "c") || (e.ctrlKey && e.key.toLowerCase() === "m")) {
+    // if (e.key === "Tab" || (e.ctrlKey && e.key.toLowerCase() === "m")) {
       e.preventDefault();
       switchMode();
       return;
@@ -393,7 +398,7 @@ export function App() {
           type="button"
           className="xct-ctrl-btn"
           onClick={() => switchMode()}
-          title="Switch mode (Tab or Ctrl+M)"
+          title="Switch mode (Alt+C or Ctrl+M)"
         >
           {mode === "shell" ? "SHELL" : "AI"}
         </button>
