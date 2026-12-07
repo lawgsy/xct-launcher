@@ -238,17 +238,17 @@ fn parse_whitelisted_command(command: &str) -> Result<AllowedCommand, String> {
 
 fn format_general_help() -> Vec<String> {
     let mut lines = vec![
-        "Allowed commands (strict whitelist — shell operators are blocked):".to_string(),
+        "Allowed commands (**strict whitelist** — shell operators are blocked):".to_string(),
         String::new(),
     ];
 
     for spec in COMMAND_SPECS {
-        lines.push(format!("  {:<8} {}", spec.name, spec.summary));
+        lines.push(format!("  **{:<8}** {}", spec.name, spec.summary));
         lines.push(format!("           usage: {}", spec.usage));
     }
 
     lines.push(String::new());
-    lines.push("Type 'help <command>' for flags and examples.".to_string());
+    lines.push("Type '**help <command>**' for flags, literal args, and examples.".to_string());
     lines
 }
 

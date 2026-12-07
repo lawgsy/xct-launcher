@@ -1,221 +1,420 @@
-﻿import { useEffect, useRef, useState } from "react";
-import { getCurrentWindow } from "@tauri-apps/api/window";
-import { launcherApi } from "./lib/tauriClient";
-import type { LogEntry, Mode } from "./types/launcher";
+﻿import React, { useEffect, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import "./styles/theme.css";
+import { FormattedLine } from "./components/FormattedLine";
 
-const DEFAULT_LLM_URL = "http://127.0.0.1:8080/v1/chat/completions";
-const DEFAULT_MODEL = "gemma-4";
+type LauncherMode = "shell" | "ai";
+type LogKind = "command" | "stdout" | "stderr" | "system" | "ai";
+
+interface LogEntry {
+  id: string;
+  kind: LogKind;
+  text: string;
+}
+
+interface ShellChunkPayload {
+  run_id: string;
+  stream: "stdout" | "stderr";
+  line: string;
+}
+
+interface ShellDonePayload {
+  run_id: string;
+  code: number | null;
+}
+
+interface LlmTokenPayload {
+  request_id: string;
+  delta: string;
+}
+
+interface LlmDonePayload {
+  request_id: string;
+  error: string | null;
+}
+
+const DEFAULT_LLM_ENDPOINT = "http://localhost:11434/v1/chat/completions";
+const DEFAULT_LLM_MODEL = "qwen2.5-coder:7b";
 
 export function App() {
+  const [mode, setMode] = useState<LauncherMode>("shell");
+  const [theme, setTheme] = useState<"xct-sage" | "xct-dark">("xct-sage");
   const [input, setInput] = useState("");
-  const [mode, setMode] = useState<Mode>("shell");
   const [history, setHistory] = useState<string[]>([]);
   const [historyIdx, setHistoryIdx] = useState<number>(-1);
   const [logs, setLogs] = useState<LogEntry[]>([
     {
-      id: "welcome",
+      id: "welcome-1",
       kind: "system",
-      text: "xct ready — type a shell command, start with '?' for local AI, or press Esc to hide.",
+      text: "Type **help** for allowed commands (`echo`, `ls`, `help`), switch modes with **Tab** / **Ctrl+M**, **Alt+X** to toggle visibility (globally), or press **Esc** to hide.",
     },
   ]);
+
+  // Tracks either an active shell run_id or an active AI request_id so "Stop" cancels it
   const [activeRunId, setActiveRunId] = useState<string | null>(null);
+  const [activeRunKind, setActiveRunKind] = useState<"shell" | "ai" | null>(null);
 
-  const activeAiIdRef = useRef<string | null>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const outputRef = useRef<HTMLDivElement | null>(null);
+  const activeAiLogIdRef = useRef<string | null>(null);
 
+  // Sync theme attribute on <html> so CSS variables apply globally
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+  }, [theme]);
+
+  // Auto-scroll output pane as lines or streamed AI tokens arrive
+  useEffect(() => {
+    if (outputRef.current) {
+      outputRef.current.scrollTop = outputRef.current.scrollHeight;
+    }
+  }, [logs]);
+
+  // Subscribe once to Tauri backend events (safe against React StrictMode remounts)
   useEffect(() => {
     inputRef.current?.focus();
 
     let disposed = false;
-    let unsubFn: (() => void) | undefined;
+    let unlistens: UnlistenFn[] = [];
 
-    launcherApi
-      .subscribeAll({
-        onShellChunk: ({ stream, line }) => {
+    const setupListeners = async () => {
+      const u1 = await listen<ShellChunkPayload>("shell://chunk", (event) => {
+        const { stream, line } = event.payload;
+        setLogs((prev) => [
+          ...prev,
+          { id: crypto.randomUUID(), kind: stream, text: line },
+        ]);
+      });
+
+      const u2 = await listen<ShellDonePayload>("shell://done", (event) => {
+        const { code } = event.payload;
+        setActiveRunId(null);
+        setActiveRunKind(null);
+        setLogs((prev) => [
+          ...prev,
+          {
+            id: crypto.randomUUID(),
+            kind: "system",
+            text: `[exit ${code ?? "?"}]`,
+          },
+        ]);
+      });
+
+      const u3 = await listen<LlmTokenPayload>("llm://token", (event) => {
+        const { delta } = event.payload;
+        const targetId = activeAiLogIdRef.current;
+        if (!targetId) return;
+        setLogs((prev) =>
+          prev.map((item) =>
+            item.id === targetId ? { ...item, text: item.text + delta } : item
+          )
+        );
+      });
+
+      const u4 = await listen<LlmDonePayload>("llm://done", (event) => {
+        const { error } = event.payload;
+        activeAiLogIdRef.current = null;
+        setActiveRunId(null);
+        setActiveRunKind(null);
+        if (error) {
           setLogs((prev) => [
             ...prev,
-            { id: crypto.randomUUID(), kind: stream, text: line },
+            { id: crypto.randomUUID(), kind: "stderr", text: error },
           ]);
-        },
-        onShellDone: ({ code }) => {
-          setActiveRunId(null);
-          setLogs((prev) => [
-            ...prev,
-            { id: crypto.randomUUID(), kind: "system", text: `[exit ${code ?? "?"}]` },
-          ]);
-        },
-        onLlmToken: ({ delta }) => {
-          const targetId = activeAiIdRef.current;
-          if (!targetId) return;
-          setLogs((prev) =>
-            prev.map((item) =>
-              item.id === targetId ? { ...item, text: item.text + delta } : item
-            )
-          );
-        },
-        onLlmDone: ({ error }) => {
-          activeAiIdRef.current = null;
-          setActiveRunId(null);
-          if (error) {
-            setLogs((prev) => [
-              ...prev,
-              { id: crypto.randomUUID(), kind: "stderr", text: error },
-            ]);
-          }
-        },
-      })
-      .then((unsub) => {
-        if (disposed) {
-          unsub();
-        } else {
-          unsubFn = unsub;
         }
       });
 
+      const all = [u1, u2, u3, u4];
+      if (disposed) {
+        all.forEach((fn) => fn());
+      } else {
+        unlistens = all;
+      }
+    };
+
+    void setupListeners();
+
     return () => {
       disposed = true;
-      unsubFn?.();
+      unlistens.forEach((fn) => fn());
     };
   }, []);
 
-  async function handleSubmit(e: React.FormEvent) {
-    e.preventDefault();
+  const toggleWindowVisibility = async () => {
+    try {
+      await invoke("toggle_launcher");
+    } catch (err) {
+      setLogs((prev) => [
+        ...prev,
+        {
+          id: crypto.randomUUID(),
+          kind: "stderr",
+          text: `Failed to toggle window: ${String(err)}`,
+        },
+      ]);
+    }
+  };
+
+  const switchMode = (nextMode?: LauncherMode) => {
+    setMode((prev) => {
+      const target = nextMode ?? (prev === "shell" ? "ai" : "shell");
+      setLogs((curr) => [
+        ...curr,
+        {
+          id: crypto.randomUUID(),
+          kind: "system",
+          text: `Mode switched to **${target.toUpperCase()}**`,
+        },
+      ]);
+      return target;
+    });
+    inputRef.current?.focus();
+  };
+
+  const handleStopProcess = async () => {
+    if (!activeRunId || !activeRunKind) return;
+
+    const idToCancel = activeRunId;
+    const kindToCancel = activeRunKind;
+
+    try {
+      if (kindToCancel === "shell") {
+        await invoke("cancel_shell_command", { runId: idToCancel });
+      } else {
+        // If you wire a dedicated cancel command for LLM later, invoke it here;
+        // otherwise clear active streaming state cleanly.
+        activeAiLogIdRef.current = null;
+      }
+      setActiveRunId(null);
+      setActiveRunKind(null);
+      setLogs((prev) => [
+        ...prev,
+        {
+          id: crypto.randomUUID(),
+          kind: "system",
+          text: `**Stopped** ${kindToCancel} run (${idToCancel.slice(0, 8)})`,
+        },
+      ]);
+    } catch (err) {
+      setLogs((prev) => [
+        ...prev,
+        {
+          id: crypto.randomUUID(),
+          kind: "stderr",
+          text: `Stop failed: ${String(err)}`,
+        },
+      ]);
+    }
+  };
+
+  const handleSubmit = async (e?: React.FormEvent) => {
+    e?.preventDefault();
     const raw = input.trim();
     if (!raw) return;
 
-    setHistory((prev) => [raw, ...prev]);
+    // Optional inline prefix overrides (? or /ai -> AI, > or /sh -> Shell)
+    let effectiveMode: LauncherMode = mode;
+    let payloadText = raw;
+
+    if (raw.startsWith("?") || raw.startsWith("/ai ")) {
+      effectiveMode = "ai";
+      payloadText = raw.startsWith("?") ? raw.slice(1).trim() : raw.slice(4).trim();
+    } else if (raw.startsWith(">") || raw.startsWith("/sh ")) {
+      effectiveMode = "shell";
+      payloadText = raw.startsWith(">") ? raw.slice(1).trim() : raw.slice(4).trim();
+    }
+
+    if (!payloadText) return;
+
+    setHistory((prev) => [raw, ...prev.slice(0, 99)]);
     setHistoryIdx(-1);
     setInput("");
 
-    const isAiQuery = mode === "ai" || raw.startsWith("?");
-    const queryText = raw.startsWith("?") ? raw.slice(1).trim() : raw;
+    if (payloadText.toLowerCase() === "clear") {
+      setLogs([]);
+      return;
+    }
+
     const runId = crypto.randomUUID();
 
-    setLogs((prev) => [
-      ...prev,
-      {
-        id: crypto.randomUUID(),
-        kind: "prompt",
-        text: isAiQuery ? `ai> ${queryText}` : `$ ${queryText}`,
-      },
-    ]);
-
-    setActiveRunId(runId);
-
-    if (isAiQuery) {
-      const aiMsgId = crypto.randomUUID();
-      activeAiIdRef.current = aiMsgId;
-      setLogs((prev) => [...prev, { id: aiMsgId, kind: "ai", text: "" }]);
+    if (effectiveMode === "shell") {
+      setLogs((prev) => [
+        ...prev,
+        { id: crypto.randomUUID(), kind: "command", text: `$ ${payloadText}` },
+      ]);
+      setActiveRunId(runId);
+      setActiveRunKind("shell");
 
       try {
-        await launcherApi.streamLlm({
-          requestId: runId,
-          endpointUrl: DEFAULT_LLM_URL,
-          model: DEFAULT_MODEL,
-          systemPrompt:
-            "You are xct, a concise terminal assistant. Give direct answers and short shell commands.",
-          userPrompt: queryText,
+        await invoke("run_shell_command", {
+          runId,
+          command: payloadText,
+          cwd: null,
         });
       } catch (err) {
-        activeAiIdRef.current = null;
         setActiveRunId(null);
+        setActiveRunKind(null);
         setLogs((prev) => [
           ...prev,
           { id: crypto.randomUUID(), kind: "stderr", text: String(err) },
         ]);
       }
     } else {
+      const aiLogId = crypto.randomUUID();
+      activeAiLogIdRef.current = aiLogId;
+      setActiveRunId(runId);
+      setActiveRunKind("ai");
+
+      setLogs((prev) => [
+        ...prev,
+        { id: crypto.randomUUID(), kind: "command", text: `? ${payloadText}` },
+        { id: aiLogId, kind: "ai", text: "" },
+      ]);
+
       try {
-        await launcherApi.runShell(runId, queryText);
+        await invoke("stream_local_llm", {
+          requestId: runId,
+          endpointUrl: DEFAULT_LLM_ENDPOINT,
+          model: DEFAULT_LLM_MODEL,
+          systemPrompt:
+            "You are a concise, keyboard-first terminal assistant inside xct launcher. Use **bold** sparingly for emphasis.",
+          userPrompt: payloadText,
+        });
       } catch (err) {
+        activeAiLogIdRef.current = null;
         setActiveRunId(null);
+        setActiveRunKind(null);
         setLogs((prev) => [
           ...prev,
           { id: crypto.randomUUID(), kind: "stderr", text: String(err) },
         ]);
       }
     }
-  }
+  };
 
-  async function handleKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === "Escape") {
-      await getCurrentWindow().hide();
-    } else if (e.key === "ArrowUp" && history.length > 0) {
+      e.preventDefault();
+      void toggleWindowVisibility();
+      return;
+    }
+
+    if (e.key === "Tab" || (e.ctrlKey && e.key.toLowerCase() === "m")) {
+      e.preventDefault();
+      switchMode();
+      return;
+    }
+
+    if (e.key === "ArrowUp") {
+      if (history.length === 0) return;
       e.preventDefault();
       const nextIdx = Math.min(historyIdx + 1, history.length - 1);
       setHistoryIdx(nextIdx);
       setInput(history[nextIdx]);
-    } else if (e.key === "ArrowDown") {
+      return;
+    }
+
+    if (e.key === "ArrowDown") {
+      if (history.length === 0) return;
       e.preventDefault();
-      if (historyIdx <= 0) {
+      const nextIdx = historyIdx - 1;
+      if (nextIdx < 0) {
         setHistoryIdx(-1);
         setInput("");
       } else {
-        const nextIdx = historyIdx - 1;
         setHistoryIdx(nextIdx);
         setInput(history[nextIdx]);
       }
-    } else if (e.key === "Tab") {
-      e.preventDefault();
-      setMode((m) => (m === "shell" ? "ai" : "shell"));
     }
-  }
+  };
 
   return (
-    <div className="min-h-screen bg-zinc-950 text-zinc-100 font-mono text-sm flex flex-col p-3 gap-2">
-      <div className="flex items-center justify-between text-xs text-zinc-400 border-b border-zinc-800 pb-1.5">
-        <span>
-          MODE: <strong className="text-emerald-400">{mode.toUpperCase()}</strong> (Tab to switch)
-        </span>
-        {activeRunId ? (
+    <div className="xct-shell" data-theme={theme}>
+      <form className="xct-topbar" onSubmit={handleSubmit}>
+        <div className="xct-input-wrap">
+          <span className="xct-prompt-prefix" aria-hidden="true">
+            {mode === "shell" ? "$" : "?"}
+          </span>
+          <input
+            ref={inputRef}
+            className="xct-input"
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={handleKeyDown}
+            placeholder={
+              mode === "shell"
+                ? "Run whitelisted command (help, echo, ls)..."
+                : "Ask local LLM..."
+            }
+            spellCheck={false}
+            autoComplete="off"
+          />
+        </div>
+
+        <button
+          type="button"
+          className="xct-ctrl-btn"
+          onClick={() => switchMode()}
+          title="Switch mode (Tab or Ctrl+M)"
+        >
+          {mode === "shell" ? "SHELL" : "AI"}
+        </button>
+
+        {activeRunId && (
           <button
             type="button"
-            onClick={() => launcherApi.cancelShell(activeRunId)}
-            className="text-rose-400 hover:underline"
+            className="xct-ctrl-btn xct-ctrl-btn--stop"
+            onClick={handleStopProcess}
+            title="Stop running process"
           >
-            Stop process
+            STOP
           </button>
-        ) : (
-          <span>Alt+Space: toggle · Esc: hide</span>
         )}
-      </div>
 
-      <div className="flex-1 overflow-y-auto space-y-1 pr-1">
-        {logs.map((entry) => (
-          <div
-            key={entry.id}
-            className={
-              entry.kind === "prompt"
-                ? "text-sky-400 font-semibold"
-                : entry.kind === "stderr"
-                  ? "text-rose-400"
-                  : entry.kind === "ai"
-                    ? "text-amber-200 whitespace-pre-wrap"
-                    : entry.kind === "system"
-                      ? "text-zinc-500"
-                      : "text-zinc-200 whitespace-pre-wrap"
-            }
-          >
-            {entry.text}
-          </div>
-        ))}
-      </div>
-
-      <form onSubmit={handleSubmit} className="flex items-center gap-2 border-t border-zinc-800 pt-2">
-        <span className="text-emerald-400 select-none">{mode === "ai" ? "ai>" : "$"}</span>
-        <input
-          ref={inputRef}
-          value={input}
-          onChange={(e) => setInput(e.target.value)}
-          onKeyDown={handleKeyDown}
-          placeholder={
-            mode === "ai"
-              ? "Ask your local LLM..."
-              : "Run a command or prefix with '?' for AI..."
+        <button
+          type="button"
+          className="xct-ctrl-btn"
+          onClick={() =>
+            setTheme((t) => (t === "xct-sage" ? "xct-dark" : "xct-sage"))
           }
-          className="flex-1 bg-transparent outline-none text-zinc-100 placeholder:text-zinc-600"
-        />
+          title="Toggle theme"
+        >
+          THEME
+        </button>
+
+        <button
+          type="button"
+          className="xct-ctrl-btn"
+          onClick={() => void toggleWindowVisibility()}
+          title="Hide launcher window (Esc)"
+        >
+          HIDE
+        </button>
+
+        <div className="xct-badge" title="xct launcher">
+          XCT
+        </div>
       </form>
+
+      <main ref={outputRef} className="xct-output" role="log" aria-live="polite">
+        {logs.map((entry) => {
+          const kindClass =
+            entry.kind === "stderr"
+              ? "xct-line--stderr"
+              : entry.kind === "system"
+                ? "xct-line--system"
+                : entry.kind === "command"
+                  ? "xct-line--command"
+                  : "";
+
+          return (
+            <div key={entry.id} className={`xct-line ${kindClass}`}>
+              <FormattedLine text={entry.text} />
+            </div>
+          );
+        })}
+      </main>
     </div>
   );
 }

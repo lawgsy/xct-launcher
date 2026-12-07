@@ -1,0 +1,143 @@
+:root,
+:root[data-theme="xct-sage"] {
+  --font-mono: "JetBrains Mono", "Fira Code", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+
+  --bar-bg: #0b0b0b;
+  --bar-fg: #f3f4ee;
+  --bar-muted: #9ca38f;
+  --cursor-color: #e5e7eb;
+
+  --badge-bg: #ea580c;
+  --badge-fg: #111111;
+
+  --output-bg: #dfe3cc;
+  --output-fg: #181a15;
+  --output-subtle: #3f4437;
+  --output-stderr: #991b1b;
+  --output-link: #4f5bd5;
+  --output-border: rgba(24, 26, 21, 0.14);
+}
+
+/* Example future theme hook */
+:root[data-theme="xct-dark"] {
+  --bar-bg: #090a0d;
+  --bar-fg: #f8fafc;
+  --bar-muted: #94a3b8;
+  --cursor-color: #f97316;
+
+  --badge-bg: #ea580c;
+  --badge-fg: #ffffff;
+
+  --output-bg: #141714;
+  --output-fg: #e2e8d5;
+  --output-subtle: #94a38f;
+  --output-stderr: #f87171;
+  --output-link: #818cf8;
+  --output-border: rgba(226, 232, 213, 0.12);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  font-family: var(--font-mono);
+  font-variant-ligatures: none;
+  background: var(--output-bg);
+  color: var(--output-fg);
+}
+
+.xct-shell {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  font-family: var(--font-mono);
+}
+
+.xct-topbar {
+  display: flex;
+  align-items: stretch;
+  background: var(--bar-bg);
+  color: var(--bar-fg);
+  min-height: 36px;
+  flex-shrink: 0;
+}
+
+.xct-input-wrap {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  padding: 0 10px;
+  gap: 6px;
+}
+
+.xct-input {
+  width: 100%;
+  background: transparent;
+  border: none;
+  outline: none;
+  color: var(--bar-fg);
+  font-family: var(--font-mono);
+  font-size: 13.5px;
+  line-height: 1.3;
+  caret-color: var(--cursor-color);
+}
+
+.xct-badge {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 18px;
+  background: var(--badge-bg);
+  color: var(--badge-fg);
+  font-family: var(--font-mono);
+  font-weight: 700;
+  font-size: 13px;
+  letter-spacing: 0.04em;
+  user-select: none;
+}
+
+.xct-output {
+  flex: 1;
+  overflow-y: auto;
+  padding: 10px 12px;
+  background: var(--output-bg);
+  color: var(--output-fg);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.48;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.xct-line {
+  margin: 0 0 3px 0;
+}
+
+.xct-line--stderr {
+  color: var(--output-stderr);
+}
+
+.xct-line--system {
+  color: var(--output-subtle);
+}
+
+.xct-bold {
+  font-weight: 700;
+}
+
+.xct-link {
+  color: var(--output-link);
+  text-decoration: none;
+}
+
+.xct-link:hover {
+  text-decoration: underline;
+}
