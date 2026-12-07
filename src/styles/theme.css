@@ -141,3 +141,42 @@ body,
 .xct-link:hover {
   text-decoration: underline;
 }
+
+
+:root,
+:root[data-theme="xct-sage"] {
+  --scroll-track: rgba(24, 26, 21, 0.06);
+  --scroll-thumb: rgba(24, 26, 21, 0.28);
+  --scroll-thumb-hover: rgba(24, 26, 21, 0.45);
+}
+
+:root[data-theme="xct-dark"] {
+  --scroll-track: rgba(226, 232, 213, 0.05);
+  --scroll-thumb: rgba(226, 232, 213, 0.24);
+  --scroll-thumb-hover: rgba(226, 232, 213, 0.42);
+}
+
+/* Firefox / standard */
+.xct-output {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scroll-thumb) var(--scroll-track);
+}
+
+/* WebKit / Chromium (Tauri webview on Windows/macOS/Linux) */
+.xct-output::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.xct-output::-webkit-scrollbar-track {
+  background: var(--scroll-track);
+}
+
+.xct-output::-webkit-scrollbar-thumb {
+  background: var(--scroll-thumb);
+  border-radius: 4px;
+}
+
+.xct-output::-webkit-scrollbar-thumb:hover {
+  background: var(--scroll-thumb-hover);
+}

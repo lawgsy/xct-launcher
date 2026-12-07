@@ -51,7 +51,6 @@ export function App() {
     },
   ]);
 
-  // Tracks either an active shell run_id or an active AI request_id so "Stop" cancels it
   const [activeRunId, setActiveRunId] = useState<string | null>(null);
   const [activeRunKind, setActiveRunKind] = useState<"shell" | "ai" | null>(null);
 
@@ -59,19 +58,16 @@ export function App() {
   const outputRef = useRef<HTMLDivElement | null>(null);
   const activeAiLogIdRef = useRef<string | null>(null);
 
-  // Sync theme attribute on <html> so CSS variables apply globally
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
   }, [theme]);
 
-  // Auto-scroll output pane as lines or streamed AI tokens arrive
   useEffect(() => {
     if (outputRef.current) {
       outputRef.current.scrollTop = outputRef.current.scrollHeight;
     }
   }, [logs]);
 
-  // Subscribe once to Tauri backend events (safe against React StrictMode remounts)
   useEffect(() => {
     inputRef.current?.focus();
 
@@ -141,6 +137,15 @@ export function App() {
     };
   }, []);
 
+  const handleWindowMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!e.ctrlKey || e.button !== 0) return;
+    const target = e.target as HTMLElement;
+    if (target.closest("button")) return;
+
+    e.preventDefault();
+    void invoke("start_window_drag");
+  };
+
   const toggleWindowVisibility = async () => {
     try {
       await invoke("toggle_launcher");
@@ -182,8 +187,6 @@ export function App() {
       if (kindToCancel === "shell") {
         await invoke("cancel_shell_command", { runId: idToCancel });
       } else {
-        // If you wire a dedicated cancel command for LLM later, invoke it here;
-        // otherwise clear active streaming state cleanly.
         activeAiLogIdRef.current = null;
       }
       setActiveRunId(null);
@@ -213,14 +216,13 @@ export function App() {
     const raw = input.trim();
     if (!raw) return;
 
-    // Optional inline prefix overrides (? or /ai -> AI, > or /sh -> Shell)
     let effectiveMode: LauncherMode = mode;
     let payloadText = raw;
 
-    if (raw.startsWith("?") || raw.startsWith("/ai ")) {
+    if (raw.startsWith("?") || raw.toLowerCase().startsWith("/ai ")) {
       effectiveMode = "ai";
       payloadText = raw.startsWith("?") ? raw.slice(1).trim() : raw.slice(4).trim();
-    } else if (raw.startsWith(">") || raw.startsWith("/sh ")) {
+    } else if (raw.startsWith(">") || raw.toLowerCase().startsWith("/sh ")) {
       effectiveMode = "shell";
       payloadText = raw.startsWith(">") ? raw.slice(1).trim() : raw.slice(4).trim();
     }
@@ -231,6 +233,7 @@ export function App() {
     setHistoryIdx(-1);
     setInput("");
 
+    // Built-in client-side "clear" works across all modes without touching the shell
     if (payloadText.toLowerCase() === "clear") {
       setLogs([]);
       return;
@@ -330,7 +333,11 @@ export function App() {
   };
 
   return (
-    <div className="xct-shell" data-theme={theme}>
+    <div
+      className="xct-shell"
+      data-theme={theme}
+      onMouseDown={handleWindowMouseDown}
+    >
       <form className="xct-topbar" onSubmit={handleSubmit}>
         <div className="xct-input-wrap">
           <span className="xct-prompt-prefix" aria-hidden="true">
@@ -344,8 +351,8 @@ export function App() {
             onKeyDown={handleKeyDown}
             placeholder={
               mode === "shell"
-                ? "Run whitelisted command (help, echo, ls)..."
-                : "Ask local LLM..."
+                ? "Run whitelisted command (help, echo, ls, clear)..."
+                : "Ask local LLM or type 'clear'..."
             }
             spellCheck={false}
             autoComplete="off"
@@ -392,7 +399,7 @@ export function App() {
           HIDE
         </button>
 
-        <div className="xct-badge" title="xct launcher">
+        <div className="xct-badge" title="xct launcher (Ctrl+Drag to move)">
           XCT
         </div>
       </form>

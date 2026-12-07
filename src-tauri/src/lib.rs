@@ -5,6 +5,11 @@ use tauri::Manager;
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
 #[tauri::command]
+fn start_window_drag(window: tauri::Window) -> Result<(), String> {
+    window.start_dragging().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn toggle_launcher(app: tauri::AppHandle) -> Result<(), String> {
     if let Some(window) = app.get_webview_window("main") {
         let is_visible = window.is_visible().unwrap_or(false);
@@ -55,6 +60,7 @@ pub fn run() {
             commands::shell::run_shell_command,
             commands::shell::cancel_shell_command,
             commands::llm::stream_local_llm,
+            start_window_drag,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

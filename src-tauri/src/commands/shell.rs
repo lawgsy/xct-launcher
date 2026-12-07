@@ -56,6 +56,15 @@ const COMMAND_SPECS: &[CommandHelpSpec] = &[
         literal_args: "[path...] relative/allowed targets (use '--' before paths starting with '-')",
         examples: &["ls", "ls -la", "ls src", "ls -- -weird-dir"],
     },
+
+    CommandHelpSpec {
+        name: "clear",
+        summary: "Clear the output pane",
+        usage: "clear",
+        allowed_flags: &["none"],
+        literal_args: "none",
+        examples: &["clear"],
+    },
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
