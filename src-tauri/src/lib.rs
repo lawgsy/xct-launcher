@@ -4,9 +4,25 @@ mod state;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
-use tauri::Manager;
+// use tauri::Manager;
+use tauri::{AppHandle, Manager};
+
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
+// TODO:
+// - Make window "main" remember its last position and size when closed, and restore that when reopened. (Maybe use a plugin for this?)
+
+#[tauri::command]
+fn complete_splash(app: AppHandle) -> Result<(), String> {
+    if let Some(main_win) = app.get_webview_window("main") {
+        let _ = main_win.show();
+        let _ = main_win.set_focus();
+    }
+    if let Some(splash_win) = app.get_webview_window("splash") {
+        let _ = splash_win.close();
+    }
+    Ok(())
+}
 
 #[tauri::command]
 fn start_window_drag(window: tauri::Window) -> Result<(), String> {
@@ -110,7 +126,8 @@ pub fn run() {
             commands::shell::cancel_shell_command,
             commands::llm::stream_local_llm,
             start_window_drag,
-            hide_launcher
+            hide_launcher,
+            complete_splash
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
