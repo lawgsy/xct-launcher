@@ -1,8 +1,12 @@
 ﻿mod commands;
 mod state;
 
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+
 use tauri::Manager;
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
+
 
 #[tauri::command]
 fn start_window_drag(window: tauri::Window) -> Result<(), String> {
@@ -19,6 +23,14 @@ fn toggle_launcher(app: tauri::AppHandle) -> Result<(), String> {
             let _ = window.show();
             let _ = window.set_focus();
         }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+#[allow(dead_code)] fn hide_launcher(app: tauri::AppHandle) -> Result<(), String> {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.hide();
     }
     Ok(())
 }
@@ -52,6 +64,43 @@ pub fn run() {
                         eprintln!("Could not register fallback shortcut either: {fb_err}");
                     }
                 }
+
+
+    
+                let show_item = MenuItem::with_id(app, "toggle", "Toggle XCT", true, None::<&str>)?;
+                let quit_item = MenuItem::with_id(app, "quit", "Quit XCT", true, None::<&str>)?;
+                let tray_menu = Menu::with_items(app, &[&show_item, &quit_item])?;
+
+                let mut tray_builder = TrayIconBuilder::new()
+                    .menu(&tray_menu)
+                    .show_menu_on_left_click(false)
+                    .tooltip("XCT Launcher")
+                    .on_menu_event(|app, event| match event.id().as_ref() {
+                        "toggle" => {
+                            let _ = toggle_launcher(app.clone());
+                        }
+                        "quit" => {
+                            app.exit(0);
+                        }
+                        _ => {}
+                    })
+                    .on_tray_icon_event(|tray, event| {
+                        if let TrayIconEvent::Click {
+                            button: MouseButton::Left,
+                            button_state: MouseButtonState::Up,
+                            ..
+                        } = event
+                        {
+                            let _ = toggle_launcher(tray.app_handle().clone());
+                        }
+                    });
+
+                if let Some(icon) = app.default_window_icon().cloned() {
+                    tray_builder = tray_builder.icon(icon);
+                }
+
+                let _tray = tray_builder.build(app)?;
+
             }
             Ok(())
         })
@@ -61,6 +110,7 @@ pub fn run() {
             commands::shell::cancel_shell_command,
             commands::llm::stream_local_llm,
             start_window_drag,
+            hide_launcher
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

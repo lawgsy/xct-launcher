@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import "./styles/theme.css";
 import { FormattedLine } from "./components/FormattedLine";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 
 type LauncherMode = "shell" | "ai";
 type LogKind = "command" | "stdout" | "stderr" | "system" | "ai";
@@ -74,6 +75,15 @@ export function App() {
     let disposed = false;
     let unlistens: UnlistenFn[] = [];
 
+    const onWindowKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        void invoke("hide_launcher");
+      }
+    };
+
+    window.addEventListener("keydown", onWindowKeyDown);
+
     const setupListeners = async () => {
       const u1 = await listen<ShellChunkPayload>("shell://chunk", (event) => {
         const { stream, line } = event.payload;
@@ -121,7 +131,14 @@ export function App() {
         }
       });
 
-      const all = [u1, u2, u3, u4];
+      const appWindow = getCurrentWindow();
+      const u5 = await appWindow.onFocusChanged(({ payload: focused }) => {
+        if (!focused && !disposed) {
+          void invoke("hide_launcher");
+        }
+      });
+
+      const all = [u1, u2, u3, u4, u5];
       if (disposed) {
         all.forEach((fn) => fn());
       } else {
@@ -133,6 +150,7 @@ export function App() {
 
     return () => {
       disposed = true;
+      window.removeEventListener("keydown", onWindowKeyDown);
       unlistens.forEach((fn) => fn());
     };
   }, []);
