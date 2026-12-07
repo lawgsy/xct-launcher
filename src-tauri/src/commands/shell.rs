@@ -27,6 +27,7 @@ pub struct CommandHelpSpec {
     pub summary: &'static str,
     pub usage: &'static str,
     pub allowed_flags: &'static [&'static str],
+#[allow(dead_code)]    pub literal_args: &'static str,
     pub examples: &'static [&'static str],
 }
 
@@ -36,21 +37,24 @@ const COMMAND_SPECS: &[CommandHelpSpec] = &[
         summary: "Show allowed commands, usage, and permitted flags",
         usage: "help [command]",
         allowed_flags: &["none"],
+        literal_args: "optional [command] name (no '--' terminator needed)",
         examples: &["help", "help ls", "help echo"],
     },
     CommandHelpSpec {
         name: "echo",
         summary: "Print text safely without shell expansion",
         usage: "echo [-n] [--] <text...>",
-        allowed_flags: &["-n", "--"],
-        examples: &["echo hello world", "echo -n no trailing newline"],
+        allowed_flags: &["-n"],
+        literal_args: "<text...> tokens (use '--' before text starting with '-')",
+        examples: &["echo hello world", "echo -n no trailing newline", "echo -- -literal-dash"],
     },
     CommandHelpSpec {
         name: "ls",
         summary: "List directory entries (no path traversal or shell operators)",
         usage: "ls [-a] [-l] [-1] [-h] [--all] [--long] [--] [path...]",
-        allowed_flags: &["-a", "-l", "-1", "-h", "--all", "--long", "--"],
-        examples: &["ls", "ls -la", "ls src"],
+        allowed_flags: &["-a", "-l", "-1", "-h", "--all", "--long"],
+        literal_args: "[path...] relative/allowed targets (use '--' before paths starting with '-')",
+        examples: &["ls", "ls -la", "ls src", "ls -- -weird-dir"],
     },
 ];
 
