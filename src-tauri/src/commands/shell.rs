@@ -1,14 +1,9 @@
 use std::path::{Path, PathBuf};
+
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
-
-// TODO:
-// For even tighter security once you add plugins, you can also scope ls to an
-// explicit allowed_roots directory list (e.g., only current workspace/home 
-// folders) and require explicit user confirmation before any plugin runs 
-// external commands.
 
 use crate::state::AppState;
 
@@ -25,6 +20,59 @@ pub struct ShellChunkPayload {
 pub struct ShellDonePayload {
     pub run_id: String,
     pub code: Option<i32>,
+}
+
+pub struct CommandHelpSpec {
+    pub name: &'static str,
+    pub summary: &'static str,
+    pub usage: &'static str,
+    pub allowed_flags: &'static [&'static str],
+    pub examples: &'static [&'static str],
+}
+
+const COMMAND_SPECS: &[CommandHelpSpec] = &[
+    CommandHelpSpec {
+        name: "help",
+        summary: "Show allowed commands, usage, and permitted flags",
+        usage: "help [command]",
+        allowed_flags: &["none"],
+        examples: &["help", "help ls", "help echo"],
+    },
+    CommandHelpSpec {
+        name: "echo",
+        summary: "Print text safely without shell expansion",
+        usage: "echo [-n] [--] <text...>",
+        allowed_flags: &["-n", "--"],
+        examples: &["echo hello world", "echo -n no trailing newline"],
+    },
+    CommandHelpSpec {
+        name: "ls",
+        summary: "List directory entries (no path traversal or shell operators)",
+        usage: "ls [-a] [-l] [-1] [-h] [--all] [--long] [--] [path...]",
+        allowed_flags: &["-a", "-l", "-1", "-h", "--all", "--long", "--"],
+        examples: &["ls", "ls -la", "ls src"],
+    },
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ParsedCommand {
+    program: String,
+    flags: Vec<String>,
+    positional: Vec<String>,
+}
+
+enum AllowedCommand {
+    Help(Option<String>),
+    Echo {
+        no_newline: bool,
+        args: Vec<String>,
+    },
+    Ls {
+        include_hidden: bool,
+        long_format: bool,
+        one_per_line: bool,
+        paths: Vec<String>,
+    },
 }
 
 fn contains_shell_metachars(input: &str) -> bool {
@@ -45,49 +93,242 @@ fn validate_cwd(cwd: Option<String>) -> Result<Option<PathBuf>, String> {
     let canonical = std::fs::canonicalize(Path::new(trimmed))
         .map_err(|e| format!("Invalid working directory: {e}"))?;
     if !canonical.is_dir() {
-        return Err("Working directory is not a folder".into());
+        return Err("Working directory is not a folder".to_string());
     }
     Ok(Some(canonical))
 }
 
-enum AllowedCommand {
-    Echo(Vec<String>),
-    Ls(Vec<String>),
+fn parse_with_allowed_flags(
+    tokens: &[String],
+    allowed_short: &[char],
+    allowed_long: &[&str],
+) -> Result<ParsedCommand, String> {
+    let Some((prog, rest)) = tokens.split_first() else {
+        return Err("Empty command".to_string());
+    };
+
+    let mut flags = Vec::new();
+    let mut positional = Vec::new();
+    let mut end_of_flags = false;
+
+    for token in rest {
+        if end_of_flags {
+            positional.push(token.clone());
+            continue;
+        }
+
+        if token == "--" {
+            end_of_flags = true;
+            continue;
+        }
+
+        if let Some(long_name) = token.strip_prefix("--") {
+            if long_name.is_empty() {
+                return Err("Blocked: invalid flag '--'".to_string());
+            }
+            if !allowed_long.contains(&long_name) {
+                return Err(format!(
+                    "Blocked: flag '--{long_name}' is not allowed for '{prog}'"
+                ));
+            }
+            flags.push(format!("--{long_name}"));
+            continue;
+        }
+
+        if let Some(short_chars) = token.strip_prefix('-') {
+            if short_chars.is_empty() {
+                return Err("Blocked: invalid flag '-'".to_string());
+            }
+            for ch in short_chars.chars() {
+                if !allowed_short.contains(&ch) {
+                    return Err(format!(
+                        "Blocked: flag '-{ch}' is not allowed for '{prog}'"
+                    ));
+                }
+                flags.push(format!("-{ch}"));
+            }
+            continue;
+        }
+
+        positional.push(token.clone());
+    }
+
+    Ok(ParsedCommand {
+        program: prog.to_lowercase(),
+        flags,
+        positional,
+    })
 }
 
 fn parse_whitelisted_command(command: &str) -> Result<AllowedCommand, String> {
     let trimmed = command.trim();
     if trimmed.is_empty() {
-        return Err("Empty command".into());
+        return Err("Empty command".to_string());
     }
     if contains_shell_metachars(trimmed) {
-        return Err("Blocked: shell operators, redirects, and subshells are not allowed".into());
+        return Err("Blocked: shell operators, redirects, and subshells are not allowed".to_string());
     }
 
     let tokens = shlex::split(trimmed)
         .ok_or_else(|| "Blocked: malformed quotes in command".to_string())?;
-    let Some((prog, args)) = tokens.split_first() else {
-        return Err("Empty command".into());
-    };
+    let prog = tokens
+        .first()
+        .ok_or_else(|| "Empty command".to_string())?
+        .to_lowercase();
 
-    match prog.to_lowercase().as_str() {
-        "echo" => Ok(AllowedCommand::Echo(args.to_vec())),
+    match prog.as_str() {
+        "help" => {
+            let parsed = parse_with_allowed_flags(&tokens, &[], &[])?;
+            if parsed.positional.len() > 1 {
+                return Err("Usage: help [command]".to_string());
+            }
+            Ok(AllowedCommand::Help(parsed.positional.into_iter().next()))
+        }
+        "echo" => {
+            let parsed = parse_with_allowed_flags(&tokens, &['n'], &[])?;
+            let no_newline = parsed.flags.iter().any(|f| f == "-n");
+            Ok(AllowedCommand::Echo {
+                no_newline,
+                args: parsed.positional,
+            })
+        }
         "ls" => {
-            // Only allow safe flags (-a, -l, -la, -al, -1, -h) and non-flag path targets
-            for arg in args {
-                if arg.starts_with('-') {
-                    let valid_flags = ["-a", "-l", "-la", "-al", "-1", "-h", "--all", "--long"];
-                    if !valid_flags.contains(&arg.as_str()) {
-                        return Err(format!("Blocked: flag '{arg}' is not allowed for ls"));
-                    }
-                } else if arg.contains("..") {
-                    return Err("Blocked: '..' path traversal is not allowed".into());
+            let parsed = parse_with_allowed_flags(
+                &tokens,
+                &['a', 'l', '1', 'h'],
+                &["all", "long"],
+            )?;
+
+            let mut include_hidden = false;
+            let mut long_format = false;
+            let mut one_per_line = false;
+
+            for flag in &parsed.flags {
+                match flag.as_str() {
+                    "-a" | "--all" => include_hidden = true,
+                    "-l" | "--long" => long_format = true,
+                    "-1" => one_per_line = true,
+                    "-h" => {} // human-readable sizes
+                    other => return Err(format!("Blocked: flag '{other}' is not allowed for ls")),
                 }
             }
-            Ok(AllowedCommand::Ls(args.to_vec()))
+
+            for path_arg in &parsed.positional {
+                if path_arg.contains("..") {
+                    return Err("Blocked: '..' path traversal is not allowed".to_string());
+                }
+            }
+
+            Ok(AllowedCommand::Ls {
+                include_hidden,
+                long_format,
+                one_per_line,
+                paths: parsed.positional,
+            })
         }
-        other => Err(format!("Blocked: command '{other}' is not whitelisted (allowed: echo, ls)")),
+        other => Err(format!(
+            "Blocked: command '{other}' is not whitelisted (allowed: help, echo, ls)"
+        )),
     }
+}
+
+fn format_general_help() -> Vec<String> {
+    let mut lines = vec![
+        "Allowed commands (strict whitelist — shell operators are blocked):".to_string(),
+        String::new(),
+    ];
+
+    for spec in COMMAND_SPECS {
+        lines.push(format!("  {:<8} {}", spec.name, spec.summary));
+        lines.push(format!("           usage: {}", spec.usage));
+    }
+
+    lines.push(String::new());
+    lines.push("Type 'help <command>' for flags and examples.".to_string());
+    lines
+}
+
+fn format_command_help(target: &str) -> Result<Vec<String>, String> {
+    let key = target.to_lowercase();
+    let Some(spec) = COMMAND_SPECS.iter().find(|c| c.name == key) else {
+        return Err(format!(
+            "No help entry for '{target}'. Run 'help' to see allowed commands."
+        ));
+    };
+
+    let mut lines = vec![
+        format!("{} — {}", spec.name, spec.summary),
+        format!("  Usage:         {}", spec.usage),
+        format!("  Allowed flags: {}", spec.allowed_flags.join(", ")),
+        "  Examples:".to_string(),
+    ];
+
+    for ex in spec.examples {
+        lines.push(format!("    {ex}"));
+    }
+
+    Ok(lines)
+}
+
+fn emit_help_output(app: &AppHandle, run_id: &str, topic: Option<&str>) -> Result<(), String> {
+    let lines = match topic {
+        None => format_general_help(),
+        Some(cmd_name) => format_command_help(cmd_name)?,
+    };
+
+    for line in lines {
+        let _ = app.emit(
+            "shell://chunk",
+            ShellChunkPayload {
+                run_id: run_id.to_string(),
+                stream: "stdout".to_string(),
+                line,
+            },
+        );
+    }
+
+    let _ = app.emit(
+        "shell://done",
+        ShellDonePayload {
+            run_id: run_id.to_string(),
+            code: Some(0),
+        },
+    );
+
+    Ok(())
+}
+
+fn emit_echo_output(
+    app: &AppHandle,
+    run_id: &str,
+    no_newline: bool,
+    args: &[String],
+) -> Result<(), String> {
+    let text = args.join(" ");
+    let line = if no_newline {
+        format!("{text} [no newline]")
+    } else {
+        text
+    };
+
+    let _ = app.emit(
+        "shell://chunk",
+        ShellChunkPayload {
+            run_id: run_id.to_string(),
+            stream: "stdout".to_string(),
+            line,
+        },
+    );
+
+    let _ = app.emit(
+        "shell://done",
+        ShellDonePayload {
+            run_id: run_id.to_string(),
+            code: Some(0),
+        },
+    );
+
+    Ok(())
 }
 
 #[tauri::command]
@@ -102,60 +343,65 @@ pub async fn run_shell_command(
     let safe_cwd = validate_cwd(cwd)?;
 
     let mut cmd = match parsed {
-AllowedCommand::Echo(args) => {
-            // Print directly via a lightweight non-shell child process so PowerShell never parses user args
-            #[cfg(windows)]
-            {
-                let output_line = args.join(" ");
-                let mut c = Command::new("cmd");
-                c.args(["/D", "/C", "echo", &output_line]);
-                c
-            }
-            #[cfg(not(windows))]
-            {
-                let mut c = Command::new("echo");
-                c.args(&args);
-                c
-            }
+        AllowedCommand::Help(topic) => {
+            return emit_help_output(&app, &run_id, topic.as_deref());
         }
-        AllowedCommand::Ls(args) => {
+        AllowedCommand::Echo { no_newline, args } => {
+            return emit_echo_output(&app, &run_id, no_newline, &args);
+        }
+        AllowedCommand::Ls {
+            include_hidden,
+            long_format,
+            one_per_line,
+            paths,
+        } => {
             #[cfg(windows)]
             {
-                let mut paths: Vec<String> = Vec::new();
-                let mut include_hidden = false;
-                for arg in &args {
-                    if arg == "-a" || arg == "-la" || arg == "-al" || arg == "--all" {
-                        include_hidden = true;
-                    } else if !arg.starts_with('-') {
-                        paths.push(arg.clone());
-                    }
-                }
+                let target_paths = if paths.is_empty() {
+                    vec![".".to_string()]
+                } else {
+                    paths
+                };
+                let quoted_paths = target_paths
+                    .iter()
+                    .map(|p| format!("'{}'", p.replace('\'', "''")))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+
+                let force_part = if include_hidden { " -Force" } else { "" };
+                let format_part = if one_per_line {
+                    " | Select-Object -ExpandProperty Name"
+                } else if long_format {
+                    " | Select-Object Mode,LastWriteTime,Length,Name | Format-Table -AutoSize"
+                } else {
+                    " | Select-Object Mode,Length,Name | Format-Table -AutoSize"
+                };
+
+                let script = format!(
+                    "Get-ChildItem -LiteralPath @({quoted_paths}){force_part}{format_part}"
+                );
 
                 let mut c = Command::new("powershell");
-                if paths.is_empty() {
-                    let script = if include_hidden {
-                        "Get-ChildItem -Force | Select-Object Mode,Length,Name | Format-Table -AutoSize"
-                    } else {
-                        "Get-ChildItem | Select-Object Mode,Length,Name | Format-Table -AutoSize"
-                    };
-                    c.args(["-NoProfile", "-NonInteractive", "-Command", script]);
-                } else {
-                    // Use $input so paths come over stdin/pipeline rather than $args token parsing
-                    let script = if include_hidden {
-                        "$input | ForEach-Object { Get-ChildItem -LiteralPath $_ -Force } | Select-Object Mode,Length,Name | Format-Table -AutoSize"
-                    } else {
-                        "$input | ForEach-Object { Get-ChildItem -LiteralPath $_ } | Select-Object Mode,Length,Name | Format-Table -AutoSize"
-                    };
-                    c.args(["-NoProfile", "-NonInteractive", "-Command", script]);
-                }
-                // Note: if using $input, pass paths via stdin instead of Stdio::null()
-                let _ = paths;
+                c.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
                 c
             }
+
             #[cfg(not(windows))]
             {
                 let mut c = Command::new("ls");
-                c.args(&args);
+                if include_hidden {
+                    c.arg("-a");
+                }
+                if long_format {
+                    c.arg("-l");
+                }
+                if one_per_line {
+                    c.arg("-1");
+                }
+                if !paths.is_empty() {
+                    c.arg("--");
+                    c.args(&paths);
+                }
                 c
             }
         }
@@ -165,7 +411,6 @@ AllowedCommand::Echo(args) => {
         cmd.current_dir(dir);
     }
 
-    // Clear inherited sensitive environment variables if desired, or keep minimal safe env
     cmd.env_clear();
     if let Ok(path_var) = std::env::var("PATH") {
         cmd.env("PATH", path_var);
@@ -181,7 +426,9 @@ AllowedCommand::Echo(args) => {
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::piped());
 
-    let mut child = cmd.spawn().map_err(|e| format!("Failed to spawn process: {e}"))?;
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to spawn process: {e}"))?;
 
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
@@ -203,8 +450,8 @@ AllowedCommand::Echo(args) => {
                         "shell://chunk",
                         ShellChunkPayload {
                             run_id: id_out.clone(),
-                            stream: "stderr".into(),
-                            line: "[output truncated]".into(),
+                            stream: "stderr".to_string(),
+                            line: "[output truncated]".to_string(),
                         },
                     );
                     break;
@@ -214,7 +461,7 @@ AllowedCommand::Echo(args) => {
                     "shell://chunk",
                     ShellChunkPayload {
                         run_id: id_out.clone(),
-                        stream: "stdout".into(),
+                        stream: "stdout".to_string(),
                         line,
                     },
                 );
@@ -232,7 +479,7 @@ AllowedCommand::Echo(args) => {
                     "shell://chunk",
                     ShellChunkPayload {
                         run_id: id_err.clone(),
-                        stream: "stderr".into(),
+                        stream: "stderr".to_string(),
                         line,
                     },
                 );
@@ -266,7 +513,10 @@ AllowedCommand::Echo(args) => {
 pub async fn cancel_shell_command(state: State<'_, AppState>, run_id: String) -> Result<(), String> {
     let mut procs = state.running_procs.lock().await;
     if let Some(mut child) = procs.remove(&run_id) {
-        child.kill().await.map_err(|e| format!("Failed to kill process: {e}"))?;
+        child
+            .kill()
+            .await
+            .map_err(|e| format!("Failed to kill process: {e}"))?;
     }
     Ok(())
 }
