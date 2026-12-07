@@ -26,7 +26,9 @@ export function App() {
   useEffect(() => {
     inputRef.current?.focus();
 
-    let cleanup: (() => void) | undefined;
+    let disposed = false;
+    let unsubFn: (() => void) | undefined;
+
     launcherApi
       .subscribeAll({
         onShellChunk: ({ stream, line }) => {
@@ -63,11 +65,16 @@ export function App() {
         },
       })
       .then((unsub) => {
-        cleanup = unsub;
+        if (disposed) {
+          unsub();
+        } else {
+          unsubFn = unsub;
+        }
       });
 
     return () => {
-      cleanup?.();
+      disposed = true;
+      unsubFn?.();
     };
   }, []);
 
