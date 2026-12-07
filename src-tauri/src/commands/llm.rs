@@ -1,6 +1,7 @@
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
+use std::time::Duration;
 
 #[derive(Serialize)]
 struct ChatMessage {
@@ -41,6 +42,69 @@ pub struct LlmTokenPayload {
 pub struct LlmDonePayload {
     pub request_id: String,
     pub error: Option<String>,
+}
+
+#[derive(Clone, Serialize)]
+pub struct HealthStatus {
+    pub backend_ok: bool,
+    pub llm_reachable: bool,
+    pub endpoint: String,
+    pub detail: String,
+}
+
+fn models_url_from_chat_url(endpoint_url: &str) -> String {
+    let trimmed = endpoint_url.trim_end_matches('/');
+    if let Some(prefix) = trimmed.strip_suffix("/chat/completions") {
+        format!("{prefix}/models")
+    } else if trimmed.ends_with("/v1") {
+        format!("{trimmed}/models")
+    } else {
+        format!("{trimmed}/v1/models")
+    }
+}
+
+#[tauri::command]
+pub async fn check_health(endpoint_url: Option<String>) -> HealthStatus {
+    let chat_url = endpoint_url
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "http://127.0.0.1:11434/v1/chat/completions".to_string());
+    let probe_url = models_url_from_chat_url(&chat_url);
+
+    let client = match reqwest::Client::builder()
+        .timeout(Duration::from_millis(900))
+        .build()
+    {
+        Ok(c) => c,
+        Err(e) => {
+            return HealthStatus {
+                backend_ok: true,
+                llm_reachable: false,
+                endpoint: probe_url,
+                detail: format!("Client init error: {e}"),
+            };
+        }
+    };
+
+    match client.get(&probe_url).send().await {
+        Ok(resp) if resp.status().is_success() => HealthStatus {
+            backend_ok: true,
+            llm_reachable: true,
+            endpoint: probe_url,
+            detail: "Backend & LLM online".to_string(),
+        },
+        Ok(resp) => HealthStatus {
+            backend_ok: true,
+            llm_reachable: false,
+            endpoint: probe_url,
+            detail: format!("LLM returned HTTP {}", resp.status()),
+        },
+        Err(_) => HealthStatus {
+            backend_ok: true,
+            llm_reachable: false,
+            endpoint: probe_url,
+            detail: "LLM unreachable (shell & launcher ready)".to_string(),
+        },
+    }
 }
 
 #[tauri::command]

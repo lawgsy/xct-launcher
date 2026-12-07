@@ -59,6 +59,12 @@ export function App() {
   const outputRef = useRef<HTMLDivElement | null>(null);
   const activeAiLogIdRef = useRef<string | null>(null);
 
+  const focusPromptInput = () => {
+    requestAnimationFrame(() => {
+      inputRef.current?.focus();
+    });
+  };
+
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
   }, [theme]);
@@ -70,7 +76,7 @@ export function App() {
   }, [logs]);
 
   useEffect(() => {
-    inputRef.current?.focus();
+    focusPromptInput();
 
     let disposed = false;
     let unlistens: UnlistenFn[] = [];
@@ -138,7 +144,13 @@ export function App() {
         }
       });
 
-      const all = [u1, u2, u3, u4, u5];
+      const u6 = await listen("launcher://focus-input", () => {
+        if (!disposed) {
+          focusPromptInput();
+        }
+      });
+
+      const all = [u1, u2, u3, u4, u5, u6];
       if (disposed) {
         all.forEach((fn) => fn());
       } else {
@@ -192,7 +204,7 @@ export function App() {
       ]);
       return target;
     });
-    inputRef.current?.focus();
+    focusPromptInput();
   };
 
   const handleStopProcess = async () => {

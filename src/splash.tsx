@@ -3,26 +3,52 @@ import ReactDOM from "react-dom/client";
 import { invoke } from "@tauri-apps/api/core";
 import "./styles/theme.css";
 
+interface HealthStatus {
+  backend_ok: boolean;
+  llm_reachable: boolean;
+  endpoint: string;
+  detail: string;
+}
+
+const DEFAULT_LLM_ENDPOINT = "http://127.0.0.1:11434/v1/chat/completions";
+
 const SplashScreen: React.FC = () => {
   const [visible, setVisible] = useState(false);
+  const [statusText, setStatusText] = useState("Checking backend & LLM...");
 
   useEffect(() => {
-    // Trigger fade-in on next frame so CSS transition runs over 300ms
+    let cancelled = false;
+
     const rafId = requestAnimationFrame(() => {
       setVisible(true);
     });
 
-    // Begin 300ms fade-out at 2700ms so total splash duration is ~3000ms
+    void invoke<HealthStatus>("check_health", {
+      endpointUrl: DEFAULT_LLM_ENDPOINT,
+    })
+      .then((res) => {
+        if (cancelled) return;
+        setStatusText(
+          res.llm_reachable
+            ? "Ready for launch · LLM online"
+            : "Ready for launch · LLM offline"
+        );
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setStatusText("Ready for launch");
+      });
+
     const fadeOutTimer = window.setTimeout(() => {
       setVisible(false);
-    }, 700);
+    }, 2700);
 
-    // Swap to main window after the 300ms fade-out completes
     const doneTimer = window.setTimeout(() => {
       void invoke("complete_splash");
-    }, 1000);
+    }, 3000);
 
     return () => {
+      cancelled = true;
       cancelAnimationFrame(rafId);
       window.clearTimeout(fadeOutTimer);
       window.clearTimeout(doneTimer);
@@ -65,7 +91,7 @@ const SplashScreen: React.FC = () => {
             color: "var(--bar-fg)",
           }}
         >
-          Ready for launch
+          {statusText}
         </div>
       </div>
     </div>
