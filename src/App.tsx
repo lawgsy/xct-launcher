@@ -1,12 +1,13 @@
 ﻿import React, { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import "./styles/theme.css";
 import { FormattedLine } from "./components/FormattedLine";
-import { getCurrentWindow } from "@tauri-apps/api/window";
 
 type LauncherMode = "shell" | "ai";
 type LogKind = "command" | "stdout" | "stderr" | "system" | "ai";
+type LlmPhase = "idle" | "thinking" | "streaming";
 
 interface LogEntry {
   id: string;
@@ -35,8 +36,16 @@ interface LlmDonePayload {
   error: string | null;
 }
 
+interface ChatTurn {
+  role: "user" | "assistant";
+  content: string;
+}
+
 const DEFAULT_LLM_ENDPOINT = "http://localhost:11434/v1/chat/completions";
 const DEFAULT_LLM_MODEL = "qwen2.5-coder:7b";
+
+const XCT_SYSTEM_PROMPT =
+  "You are the built-in assistant inside XCT (eXeCuTe), a keyboard-first launcher built with Tauri v2, Rust, and React/Vite by Rusty. Be concise, direct, and technical. Do not invent facts, user names, or placeholder values like '[Your Name]'. If something is not in the conversation or known context, say so plainly.";
 
 export function App() {
   const [mode, setMode] = useState<LauncherMode>("shell");
@@ -44,11 +53,13 @@ export function App() {
   const [input, setInput] = useState("");
   const [history, setHistory] = useState<string[]>([]);
   const [historyIdx, setHistoryIdx] = useState<number>(-1);
+  const [chatHistory, setChatHistory] = useState<ChatTurn[]>([]);
+  const [llmPhase, setLlmPhase] = useState<LlmPhase>("idle");
   const [logs, setLogs] = useState<LogEntry[]>([
     {
       id: "welcome-1",
       kind: "system",
-      text: "Type **help** for allowed commands (`echo`, `ls`, `help`), switch modes with **Tab** / **Ctrl+M**, **Alt+X** to toggle visibility (globally), or press **Esc** to hide.",
+      text: "Type **help** for allowed commands (`echo`, `ls`, `help`), switch modes with **Alt+C** / **Ctrl+M**, **Alt+X** to toggle visibility (globally), or press **Esc** to hide.",
     },
   ]);
 
@@ -58,6 +69,8 @@ export function App() {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const outputRef = useRef<HTMLDivElement | null>(null);
   const activeAiLogIdRef = useRef<string | null>(null);
+  const pendingAiPromptRef = useRef<string | null>(null);
+  const pendingAiTextRef = useRef<string>("");
 
   const focusPromptInput = () => {
     requestAnimationFrame(() => {
@@ -117,6 +130,10 @@ export function App() {
         const { delta } = event.payload;
         const targetId = activeAiLogIdRef.current;
         if (!targetId) return;
+
+        pendingAiTextRef.current += delta;
+        setLlmPhase((prev) => (prev === "thinking" ? "streaming" : prev));
+
         setLogs((prev) =>
           prev.map((item) =>
             item.id === targetId ? { ...item, text: item.text + delta } : item
@@ -126,13 +143,29 @@ export function App() {
 
       const u4 = await listen<LlmDonePayload>("llm://done", (event) => {
         const { error } = event.payload;
+        const promptText = pendingAiPromptRef.current;
+        const assistantText = pendingAiTextRef.current.trim();
+
         activeAiLogIdRef.current = null;
+        pendingAiPromptRef.current = null;
+        pendingAiTextRef.current = "";
         setActiveRunId(null);
         setActiveRunKind(null);
+        setLlmPhase("idle");
+
         if (error) {
           setLogs((prev) => [
             ...prev,
             { id: crypto.randomUUID(), kind: "stderr", text: error },
+          ]);
+          return;
+        }
+
+        if (promptText && assistantText) {
+          setChatHistory((prev) => [
+            ...prev.slice(-10),
+            { role: "user", content: promptText },
+            { role: "assistant", content: assistantText },
           ]);
         }
       });
@@ -222,6 +255,9 @@ export function App() {
         await invoke("cancel_shell_command", { runId: idToCancel });
       } else {
         activeAiLogIdRef.current = null;
+        pendingAiPromptRef.current = null;
+        pendingAiTextRef.current = "";
+        setLlmPhase("idle");
       }
       setActiveRunId(null);
       setActiveRunKind(null);
@@ -273,6 +309,23 @@ export function App() {
       return;
     }
 
+    // Built-in "reset" wipes LLM conversation history
+    if (
+      payloadText.toLowerCase() === "reset" ||
+      payloadText.toLowerCase() === "/reset"
+    ) {
+      setChatHistory([]);
+      setLogs((prev) => [
+        ...prev,
+        {
+          id: crypto.randomUUID(),
+          kind: "system",
+          text: "Conversation context **reset**.",
+        },
+      ]);
+      return;
+    }
+
     const runId = crypto.randomUUID();
 
     if (effectiveMode === "shell") {
@@ -298,10 +351,20 @@ export function App() {
         ]);
       }
     } else {
+      // If a previous AI stream is still in-flight, supersede it cleanly
+      if (activeRunId && activeRunKind === "ai") {
+        activeAiLogIdRef.current = null;
+        pendingAiPromptRef.current = null;
+        pendingAiTextRef.current = "";
+      }
+
       const aiLogId = crypto.randomUUID();
       activeAiLogIdRef.current = aiLogId;
+      pendingAiPromptRef.current = payloadText;
+      pendingAiTextRef.current = "";
       setActiveRunId(runId);
       setActiveRunKind("ai");
+      setLlmPhase("thinking");
 
       setLogs((prev) => [
         ...prev,
@@ -314,14 +377,17 @@ export function App() {
           requestId: runId,
           endpointUrl: DEFAULT_LLM_ENDPOINT,
           model: DEFAULT_LLM_MODEL,
-          systemPrompt:
-            "You are a concise, keyboard-first terminal assistant inside xct launcher. Use **bold** sparingly for emphasis.",
+          systemPrompt: XCT_SYSTEM_PROMPT,
+          history: chatHistory,
           userPrompt: payloadText,
         });
       } catch (err) {
         activeAiLogIdRef.current = null;
+        pendingAiPromptRef.current = null;
+        pendingAiTextRef.current = "";
         setActiveRunId(null);
         setActiveRunKind(null);
+        setLlmPhase("idle");
         setLogs((prev) => [
           ...prev,
           { id: crypto.randomUUID(), kind: "stderr", text: String(err) },
@@ -337,8 +403,10 @@ export function App() {
       return;
     }
 
-    if ((e.altKey && e.key.toLowerCase() === "c") || (e.ctrlKey && e.key.toLowerCase() === "m")) {
-    // if (e.key === "Tab" || (e.ctrlKey && e.key.toLowerCase() === "m")) {
+    if (
+      (e.altKey && e.key.toLowerCase() === "c") ||
+      (e.ctrlKey && e.key.toLowerCase() === "m")
+    ) {
       e.preventDefault();
       switchMode();
       return;
@@ -367,6 +435,24 @@ export function App() {
     }
   };
 
+  const indicatorClass =
+    mode === "ai"
+      ? llmPhase === "thinking"
+        ? "xct-prompt-indicator--thinking"
+        : llmPhase === "streaming"
+          ? "xct-prompt-indicator--streaming"
+          : ""
+      : "";
+
+  const statusLabel =
+    mode === "ai"
+      ? llmPhase === "thinking"
+        ? `${DEFAULT_LLM_MODEL} · thinking`
+        : llmPhase === "streaming"
+          ? `${DEFAULT_LLM_MODEL} · streaming`
+          : `${DEFAULT_LLM_MODEL} · ${Math.floor(chatHistory.length / 2)} turns`
+      : "regular mode";
+
   return (
     <div
       className="xct-shell"
@@ -376,7 +462,17 @@ export function App() {
       <form className="xct-topbar" onSubmit={handleSubmit}>
         <div className="xct-input-wrap">
           <span className="xct-prompt-prefix" aria-hidden="true">
-            {mode === "shell" ? "$" : "?"}
+            <span
+              className={`xct-prompt-indicator ${indicatorClass}`}
+              title={
+                mode === "ai"
+                  ? `LLM status: ${llmPhase}`
+                  : "Shell mode"
+              }
+              aria-hidden="true"
+            >
+              {mode === "shell" ? "$" : "?"}
+            </span>
           </span>
           <input
             ref={inputRef}
@@ -386,13 +482,25 @@ export function App() {
             onKeyDown={handleKeyDown}
             placeholder={
               mode === "shell"
-                ? "Run whitelisted command (help, echo, ls, clear)..."
-                : "Ask local LLM or type 'clear'..."
+                ? "Run whitelisted command (help, echo, ls, clear, reset)..."
+                : "Ask local LLM ('clear' wipes output, 'reset' clears memory)..."
             }
             spellCheck={false}
             autoComplete="off"
           />
         </div>
+
+        <span
+          className={`xct-model-status ${
+            mode === "ai" && llmPhase === "thinking"
+              ? "xct-model-status--thinking"
+              : mode === "ai" && llmPhase === "streaming"
+                ? "xct-model-status--streaming"
+                : ""
+          }`}
+        >
+          {statusLabel}
+        </span>
 
         <button
           type="button"

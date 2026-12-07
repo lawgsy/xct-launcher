@@ -180,3 +180,71 @@ body,
 .xct-output::-webkit-scrollbar-thumb:hover {
   background: var(--scroll-thumb-hover);
 }
+
+@keyframes xct-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.xct-prompt-indicator {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  font-family: var(--font-mono);
+  font-weight: 700;
+  color: var(--bar-fg);
+  user-select: none;
+  flex-shrink: 0;
+  transition: color 150ms ease;
+}
+
+.xct-prompt-indicator--thinking {
+  color: #ef4444; /* red while waiting for first token */
+}
+
+.xct-prompt-indicator--thinking::after {
+  content: "";
+  position: absolute;
+  inset: -2px;
+  border-radius: 50%;
+  border: 1.5px solid transparent;
+  border-top-color: #ef4444;
+  border-right-color: #ef4444;
+  animation: xct-spin 0.75s linear infinite;
+}
+
+.xct-prompt-indicator--streaming {
+  color: #3b82f6; /* blue while tokens are streaming */
+}
+
+.xct-prompt-indicator--streaming::after {
+  content: "";
+  position: absolute;
+  inset: -2px;
+  border-radius: 50%;
+  border: 1.5px solid transparent;
+  border-top-color: #3b82f6;
+  border-right-color: #3b82f6;
+  animation: xct-spin 0.75s linear infinite;
+}
+
+.xct-model-status {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--bar-muted);
+  padding: 0 8px;
+  white-space: nowrap;
+  user-select: none;
+}
+
+.xct-model-status--thinking {
+  color: #ef4444;
+}
+
+.xct-model-status--streaming {
+  color: #3b82f6;
+}

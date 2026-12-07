@@ -1,12 +1,19 @@
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter};
 use std::time::Duration;
+use tauri::{AppHandle, Emitter};
 
-#[derive(Serialize)]
-struct ChatMessage {
-    role: String,
-    content: String,
+pub const XCT_SYSTEM_PROMPT: &str = "\
+You are the built-in assistant inside XCT (eXeCuTe), a keyboard-first launcher \
+built with Tauri v2, Rust, and React/Vite by Rusty. \
+Be concise, direct, and technical. \
+Do not invent facts, user names, or placeholder values like '[Your Name]'. \
+If something is not in the conversation or known context, say so plainly.";
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ChatMessage {
+    pub role: String, // "system" | "user" | "assistant"
+    pub content: String,
 }
 
 #[derive(Serialize)]
@@ -113,23 +120,38 @@ pub async fn stream_local_llm(
     request_id: String,
     endpoint_url: String,
     model: String,
-    system_prompt: String,
+    system_prompt: Option<String>,
+    history: Option<Vec<ChatMessage>>,
     user_prompt: String,
 ) -> Result<(), String> {
     let client = reqwest::Client::new();
 
+    let resolved_system = system_prompt
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| XCT_SYSTEM_PROMPT.to_string());
+
+    let mut messages = vec![ChatMessage {
+        role: "system".to_string(),
+        content: resolved_system,
+    }];
+
+    if let Some(hist) = history {
+        let keep_from = hist.len().saturating_sub(8);
+        for msg in &hist[keep_from..] {
+            if msg.role == "user" || msg.role == "assistant" {
+                messages.push(msg.clone());
+            }
+        }
+    }
+
+    messages.push(ChatMessage {
+        role: "user".to_string(),
+        content: user_prompt,
+    });
+
     let payload = ChatCompletionRequest {
         model,
-        messages: vec![
-            ChatMessage {
-                role: "system".into(),
-                content: system_prompt,
-            },
-            ChatMessage {
-                role: "user".into(),
-                content: user_prompt,
-            },
-        ],
+        messages,
         stream: true,
         temperature: 0.2,
     };
