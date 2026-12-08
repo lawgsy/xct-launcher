@@ -23,9 +23,9 @@ export default {
   },
 
   async initialize(ctx) {
-    ctx.log.info(`Hello modyul initialized on ${os.platform()}`);
     const notePath = path.join(os.tmpdir(), "xct-hello-modyul.txt");
     await ctx.fs.writeText(notePath, `Started at ${new Date().toISOString()}\n`);
+    // ctx.log.info(`Hello modyul initialized on ${os.platform()}`);
     ctx.ipc.send("status", { modyul: "hello", ready: true });
   },
 
@@ -51,12 +51,12 @@ export default {
   },
 
   async wrap_up(ctx) {
-    ctx.log.info("Hello modyul wrapping up...");
+    // ctx.log.info("Hello modyul wrapping up...");
     ctx.ipc.send("wrapped_up", { modyul: "hello" });
   },
 
   async xct_exit(ctx) {
-    ctx.log.info("Hello modyul cleaning up before xct exits.");
+    // ctx.log.info("Hello modyul cleaning up before xct exits.");
     ctx.ipc.send("exiting", { modyul: "hello" });
   },
 };

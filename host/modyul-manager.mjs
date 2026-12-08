@@ -260,6 +260,7 @@ const scheduleReload = (filename) => {
     reloading = true;
     // console.log(`Detected change in modyuls (${filename ?? "unknown"}), reloading...`);
     try {
+      // TODO: only reload the affected modyul(s) instead of all of them
       sendJson({
         type: "event",
         modyulId: "xct_host",
