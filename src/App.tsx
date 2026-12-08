@@ -41,6 +41,16 @@ interface ChatTurn {
   content: string;
 }
 
+interface PluginInfo {
+  id: string;
+  name: string;
+  tier: "built_in" | "user";
+  priority: number;
+  commands: string[];
+  enabled: boolean;
+  protected: boolean;
+}
+
 const DEFAULT_LLM_ENDPOINT = "http://localhost:11434/v1/chat/completions";
 const DEFAULT_LLM_MODEL = "qwen2.5-coder:7b";
 
@@ -55,11 +65,13 @@ export function App() {
   const [historyIdx, setHistoryIdx] = useState<number>(-1);
   const [chatHistory, setChatHistory] = useState<ChatTurn[]>([]);
   const [llmPhase, setLlmPhase] = useState<LlmPhase>("idle");
+  const [plugins, setPlugins] = useState<PluginInfo[]>([]);
+  const [showPluginDrawer, setShowPluginDrawer] = useState(false);
   const [logs, setLogs] = useState<LogEntry[]>([
     {
       id: "welcome-1",
       kind: "system",
-      text: "Type **help** for allowed commands (`echo`, `ls`, `help`), switch modes with **Alt+C** / **Ctrl+M**, **Alt+X** to toggle visibility (globally), or press **Esc** to hide.",
+      text: "Type **help** or **plugins** (try `calc 2+2*5`, `convert 100 c f`, `ls`), switch modes with **Alt+C** / **Ctrl+M**, **Alt+X** to toggle globally, or **Esc** to hide.",
     },
   ]);
 
@@ -71,11 +83,80 @@ export function App() {
   const activeAiLogIdRef = useRef<string | null>(null);
   const pendingAiPromptRef = useRef<string | null>(null);
   const pendingAiTextRef = useRef<string>("");
+  const isDevToolsOpenRef = useRef(false);
 
   const focusPromptInput = () => {
     requestAnimationFrame(() => {
       inputRef.current?.focus();
     });
+  };
+
+  const refreshPlugins = async () => {
+    try {
+      const list = await invoke<PluginInfo[]>("list_plugins");
+      setPlugins(list);
+    } catch (err) {
+      setLogs((prev) => [
+        ...prev,
+        { id: crypto.randomUUID(), kind: "stderr", text: `Plugin list error: ${String(err)}` },
+      ]);
+    }
+  };
+
+  const handleTogglePlugin = async (pluginId: string, nextEnabled: boolean) => {
+    try {
+      await invoke("set_plugin_enabled", { pluginId, enabled: nextEnabled });
+      await refreshPlugins();
+      setLogs((prev) => [
+        ...prev,
+        {
+          id: crypto.randomUUID(),
+          kind: "system",
+          text: `Plugin **${pluginId}** ${nextEnabled ? "enabled" : "disabled"}.`,
+        },
+      ]);
+    } catch (err) {
+      setLogs((prev) => [
+        ...prev,
+        { id: crypto.randomUUID(), kind: "stderr", text: String(err) },
+      ]);
+    }
+  };
+
+  const handleSetAllPlugins = async (enabled: boolean) => {
+    try {
+      await invoke("set_all_plugins_enabled", { enabled });
+      await refreshPlugins();
+      setLogs((prev) => [
+        ...prev,
+        {
+          id: crypto.randomUUID(),
+          kind: "system",
+          text: `All non-protected plugins ${enabled ? "enabled" : "disabled"}.`,
+        },
+      ]);
+    } catch (err) {
+      setLogs((prev) => [
+        ...prev,
+        { id: crypto.randomUUID(), kind: "stderr", text: String(err) },
+      ]);
+    }
+  };
+
+  const handleReloadPlugins = async () => {
+    try {
+      await invoke("reload_plugins");
+      await refreshPlugins();
+      setLogs((prev) => [
+        ...prev,
+        { id: crypto.randomUUID(), kind: "system", text: "Plugins **reloaded**." },
+      ]);
+    } catch (err) {
+      setLogs((prev) => [
+        ...prev,
+        { id: crypto.randomUUID(), kind: "stderr", text: String(err) },
+      ]);
+    }
   };
 
   useEffect(() => {
@@ -90,6 +171,7 @@ export function App() {
 
   useEffect(() => {
     focusPromptInput();
+    void refreshPlugins();
 
     let disposed = false;
     let unlistens: UnlistenFn[] = [];
@@ -98,6 +180,10 @@ export function App() {
       if (e.key === "Escape") {
         e.preventDefault();
         void invoke("hide_launcher");
+      } else if (e.key === "F12") {
+        e.preventDefault();
+        isDevToolsOpenRef.current = true;
+        void invoke("open_devtools");
       }
     };
 
@@ -172,7 +258,7 @@ export function App() {
 
       const appWindow = getCurrentWindow();
       const u5 = await appWindow.onFocusChanged(({ payload: focused }) => {
-        if (!focused && !disposed) {
+        if (!focused && !disposed && !isDevToolsOpenRef.current) {
           void invoke("hide_launcher");
         }
       });
@@ -215,18 +301,13 @@ export function App() {
     } catch (err) {
       setLogs((prev) => [
         ...prev,
-        {
-          id: crypto.randomUUID(),
-          kind: "stderr",
-          text: `Failed to toggle window: ${String(err)}`,
-        },
+        { id: crypto.randomUUID(), kind: "stderr", text: `Failed to toggle window: ${String(err)}` },
       ]);
     }
   };
 
   const switchMode = (nextMode?: LauncherMode) => {
-    const target: LauncherMode =
-      nextMode ?? (mode === "shell" ? "ai" : "shell");
+    const target: LauncherMode = nextMode ?? (mode === "shell" ? "ai" : "shell");
     if (target === mode) {
       inputRef.current?.focus();
       return;
@@ -235,11 +316,7 @@ export function App() {
     setMode(target);
     setLogs((prev) => [
       ...prev,
-      {
-        id: crypto.randomUUID(),
-        kind: "system",
-        text: `Mode switched to **${target.toUpperCase()}**`,
-      },
+      { id: crypto.randomUUID(), kind: "system", text: `Mode switched to **${target.toUpperCase()}**` },
     ]);
     inputRef.current?.focus();
   };
@@ -252,7 +329,8 @@ export function App() {
 
     try {
       if (kindToCancel === "shell") {
-        await invoke("cancel_shell_command", { runId: idToCancel });
+        // Legacy shell process cancellation if re-enabled
+        await invoke("cancel_shell_command", { runId: idToCancel }).catch(() => {});
       } else {
         activeAiLogIdRef.current = null;
         pendingAiPromptRef.current = null;
@@ -263,20 +341,12 @@ export function App() {
       setActiveRunKind(null);
       setLogs((prev) => [
         ...prev,
-        {
-          id: crypto.randomUUID(),
-          kind: "system",
-          text: `**Stopped** ${kindToCancel} run (${idToCancel.slice(0, 8)})`,
-        },
+        { id: crypto.randomUUID(), kind: "system", text: `**Stopped** ${kindToCancel} run (${idToCancel.slice(0, 8)})` },
       ]);
     } catch (err) {
       setLogs((prev) => [
         ...prev,
-        {
-          id: crypto.randomUUID(),
-          kind: "stderr",
-          text: `Stop failed: ${String(err)}`,
-        },
+        { id: crypto.randomUUID(), kind: "stderr", text: `Stop failed: ${String(err)}` },
       ]);
     }
   };
@@ -303,26 +373,44 @@ export function App() {
     setHistoryIdx(-1);
     setInput("");
 
-    // Built-in client-side "clear" works across all modes without touching the shell
     if (payloadText.toLowerCase() === "clear") {
       setLogs([]);
       return;
     }
 
-    // Built-in "reset" wipes LLM conversation history
-    if (
-      payloadText.toLowerCase() === "reset" ||
-      payloadText.toLowerCase() === "/reset"
-    ) {
+    if (payloadText.toLowerCase() === "reset" || payloadText.toLowerCase() === "/reset") {
       setChatHistory([]);
       setLogs((prev) => [
         ...prev,
-        {
-          id: crypto.randomUUID(),
-          kind: "system",
-          text: "Conversation context **reset**.",
-        },
+        { id: crypto.randomUUID(), kind: "system", text: "Conversation context **reset**." },
       ]);
+      return;
+    }
+
+    const lower = payloadText.toLowerCase();
+    if (lower === "plugins") {
+      await refreshPlugins();
+      setShowPluginDrawer((prev) => !prev);
+      return;
+    }
+    if (lower === "plugin reload") {
+      await handleReloadPlugins();
+      return;
+    }
+    if (lower === "plugin enable-all") {
+      await handleSetAllPlugins(true);
+      return;
+    }
+    if (lower === "plugin disable-all") {
+      await handleSetAllPlugins(false);
+      return;
+    }
+    if (lower.startsWith("plugin enable ") || lower.startsWith("plugin disable ")) {
+      const enableFlag = lower.startsWith("plugin enable ");
+      const targetId = payloadText.slice(enableFlag ? 14 : 15).trim();
+      if (targetId) {
+        await handleTogglePlugin(targetId, enableFlag);
+      }
       return;
     }
 
@@ -337,9 +425,9 @@ export function App() {
       setActiveRunKind("shell");
 
       try {
-        await invoke("run_shell_command", {
+        await invoke("run_plugin_command", {
           runId,
-          command: payloadText,
+          commandLine: payloadText,
           cwd: null,
         });
       } catch (err) {
@@ -351,7 +439,6 @@ export function App() {
         ]);
       }
     } else {
-      // If a previous AI stream is still in-flight, supersede it cleanly
       if (activeRunId && activeRunKind === "ai") {
         activeAiLogIdRef.current = null;
         pendingAiPromptRef.current = null;
@@ -451,7 +538,7 @@ export function App() {
         : llmPhase === "streaming"
           ? `${DEFAULT_LLM_MODEL} · streaming`
           : `${DEFAULT_LLM_MODEL} · ${Math.floor(chatHistory.length / 2)} turns`
-      : "regular mode";
+      : "plugins · safe";
 
   return (
     <div
@@ -464,11 +551,7 @@ export function App() {
           <span className="xct-prompt-prefix" aria-hidden="true">
             <span
               className={`xct-prompt-indicator ${indicatorClass}`}
-              title={
-                mode === "ai"
-                  ? `LLM status: ${llmPhase}`
-                  : "Shell mode"
-              }
+              title={mode === "ai" ? `LLM status: ${llmPhase}` : "Plugin mode"}
               aria-hidden="true"
             >
               {mode === "shell" ? "$" : "?"}
@@ -482,7 +565,7 @@ export function App() {
             onKeyDown={handleKeyDown}
             placeholder={
               mode === "shell"
-                ? "Run whitelisted command (help, echo, ls, clear, reset)..."
+                ? "Run command (help, plugins, calc, convert, ls, clear)..."
                 : "Ask local LLM ('clear' wipes output, 'reset' clears memory)..."
             }
             spellCheck={false}
@@ -509,6 +592,18 @@ export function App() {
           title="Switch mode (Alt+C or Ctrl+M)"
         >
           {mode === "shell" ? "SHELL" : "AI"}
+        </button>
+
+        <button
+          type="button"
+          className="xct-ctrl-btn"
+          onClick={() => {
+            void refreshPlugins();
+            setShowPluginDrawer((v) => !v);
+          }}
+          title="Toggle plugin manager"
+        >
+          PLUGINS
         </button>
 
         {activeRunId && (
@@ -546,6 +641,79 @@ export function App() {
           XCT
         </div>
       </form>
+
+      {showPluginDrawer && (
+        <section
+          aria-label="Plugin manager"
+          style={{
+            padding: "8px 12px",
+            borderBottom: "1px solid var(--output-border)",
+            background: "var(--bar-bg)",
+            fontSize: "12px",
+          }}
+        >
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              marginBottom: "6px",
+              gap: "8px",
+            }}
+          >
+            <strong>Plugins ({plugins.length})</strong>
+            <div style={{ display: "flex", gap: "6px" }}>
+              <button
+                type="button"
+                className="xct-ctrl-btn"
+                onClick={() => void handleSetAllPlugins(true)}
+              >
+                ENABLE ALL
+              </button>
+              <button
+                type="button"
+                className="xct-ctrl-btn"
+                onClick={() => void handleSetAllPlugins(false)}
+              >
+                DISABLE ALL
+              </button>
+              <button
+                type="button"
+                className="xct-ctrl-btn"
+                onClick={() => void handleReloadPlugins()}
+              >
+                RELOAD
+              </button>
+            </div>
+          </div>
+
+          <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+            {plugins.map((p) => (
+              <div
+                key={p.id}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  padding: "3px 6px",
+                }}
+              >
+                <span>
+                  <strong>{p.id}</strong> [{p.tier}, prio {p.priority}] — {p.name}
+                </span>
+                <button
+                  type="button"
+                  className="xct-ctrl-btn"
+                  disabled={p.protected}
+                  onClick={() => void handleTogglePlugin(p.id, !p.enabled)}
+                >
+                  {p.protected ? "LOCKED" : p.enabled ? "ON" : "OFF"}
+                </button>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       <main ref={outputRef} className="xct-output" role="log" aria-live="polite">
         {logs.map((entry) => {
