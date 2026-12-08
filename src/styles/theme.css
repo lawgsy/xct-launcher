@@ -1,0 +1,250 @@
+:root,
+:root[data-theme="xct-sage"] {
+  --font-mono: "JetBrains Mono", "Fira Code", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+
+  --bar-bg: #0b0b0b;
+  --bar-fg: #f3f4ee;
+  --bar-muted: #9ca38f;
+  --cursor-color: #e5e7eb;
+
+  --badge-bg: #ea580c;
+  --badge-fg: #111111;
+
+  --output-bg: #dfe3cc;
+  --output-fg: #181a15;
+  --output-subtle: #3f4437;
+  --output-stderr: #991b1b;
+  --output-link: #4f5bd5;
+  --output-border: rgba(24, 26, 21, 0.14);
+}
+
+/* Example future theme hook */
+:root[data-theme="xct-dark"] {
+  --bar-bg: #090a0d;
+  --bar-fg: #f8fafc;
+  --bar-muted: #94a3b8;
+  --cursor-color: #f97316;
+
+  --badge-bg: #ea580c;
+  --badge-fg: #ffffff;
+
+  --output-bg: #141714;
+  --output-fg: #e2e8d5;
+  --output-subtle: #94a38f;
+  --output-stderr: #f87171;
+  --output-link: #818cf8;
+  --output-border: rgba(226, 232, 213, 0.12);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  font-family: var(--font-mono);
+  font-variant-ligatures: none;
+  background: var(--output-bg);
+  color: var(--output-fg);
+}
+
+.xct-shell {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  font-family: var(--font-mono);
+}
+
+.xct-topbar {
+  display: flex;
+  align-items: stretch;
+  background: var(--bar-bg);
+  color: var(--bar-fg);
+  min-height: 36px;
+  flex-shrink: 0;
+}
+
+.xct-input-wrap {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  padding: 0 10px;
+  gap: 6px;
+}
+
+.xct-input {
+  width: 100%;
+  background: transparent;
+  border: none;
+  outline: none;
+  color: var(--bar-fg);
+  font-family: var(--font-mono);
+  font-size: 13.5px;
+  line-height: 1.3;
+  caret-color: var(--cursor-color);
+}
+
+.xct-badge {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 18px;
+  background: var(--badge-bg);
+  color: var(--badge-fg);
+  font-family: var(--font-mono);
+  font-weight: 700;
+  font-size: 13px;
+  letter-spacing: 0.04em;
+  user-select: none;
+}
+
+.xct-output {
+  flex: 1;
+  overflow-y: auto;
+  padding: 10px 12px;
+  background: var(--output-bg);
+  color: var(--output-fg);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.48;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.xct-line {
+  margin: 0 0 3px 0;
+}
+
+.xct-line--stderr {
+  color: var(--output-stderr);
+}
+
+.xct-line--system {
+  color: var(--output-subtle);
+}
+
+.xct-bold {
+  font-weight: 700;
+}
+
+.xct-link {
+  color: var(--output-link);
+  text-decoration: none;
+}
+
+.xct-link:hover {
+  text-decoration: underline;
+}
+
+
+:root,
+:root[data-theme="xct-sage"] {
+  --scroll-track: rgba(24, 26, 21, 0.06);
+  --scroll-thumb: rgba(24, 26, 21, 0.28);
+  --scroll-thumb-hover: rgba(24, 26, 21, 0.45);
+}
+
+:root[data-theme="xct-dark"] {
+  --scroll-track: rgba(226, 232, 213, 0.05);
+  --scroll-thumb: rgba(226, 232, 213, 0.24);
+  --scroll-thumb-hover: rgba(226, 232, 213, 0.42);
+}
+
+/* Firefox / standard */
+.xct-output {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scroll-thumb) var(--scroll-track);
+}
+
+/* WebKit / Chromium (Tauri webview on Windows/macOS/Linux) */
+.xct-output::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.xct-output::-webkit-scrollbar-track {
+  background: var(--scroll-track);
+}
+
+.xct-output::-webkit-scrollbar-thumb {
+  background: var(--scroll-thumb);
+  border-radius: 4px;
+}
+
+.xct-output::-webkit-scrollbar-thumb:hover {
+  background: var(--scroll-thumb-hover);
+}
+
+@keyframes xct-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.xct-prompt-indicator {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  font-family: var(--font-mono);
+  font-weight: 700;
+  color: var(--bar-fg);
+  user-select: none;
+  flex-shrink: 0;
+  transition: color 150ms ease;
+}
+
+.xct-prompt-indicator--thinking {
+  color: #ef4444; /* red while waiting for first token */
+}
+
+.xct-prompt-indicator--thinking::after {
+  content: "";
+  position: absolute;
+  inset: -2px;
+  border-radius: 50%;
+  border: 1.5px solid transparent;
+  border-top-color: #ef4444;
+  border-right-color: #ef4444;
+  animation: xct-spin 0.75s linear infinite;
+}
+
+.xct-prompt-indicator--streaming {
+  color: #3b82f6; /* blue while tokens are streaming */
+}
+
+.xct-prompt-indicator--streaming::after {
+  content: "";
+  position: absolute;
+  inset: -2px;
+  border-radius: 50%;
+  border: 1.5px solid transparent;
+  border-top-color: #3b82f6;
+  border-right-color: #3b82f6;
+  animation: xct-spin 0.75s linear infinite;
+}
+
+.xct-model-status {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--bar-muted);
+  padding: 0 8px;
+  white-space: nowrap;
+  user-select: none;
+}
+
+.xct-model-status--thinking {
+  color: #ef4444;
+}
+
+.xct-model-status--streaming {
+  color: #3b82f6;
+}

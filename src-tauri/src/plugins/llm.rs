@@ -1,11 +1,19 @@
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
+use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 
-#[derive(Serialize)]
-struct ChatMessage {
-    role: String,
-    content: String,
+pub const XCT_SYSTEM_PROMPT: &str = "\
+You are the built-in assistant inside XCT (eXeCuTe), a keyboard-first launcher \
+built with Tauri v2, Rust, and React/Vite by Rusty. \
+Be concise, direct, and technical. \
+Do not invent facts, user names, or placeholder values like '[Your Name]'. \
+If something is not in the conversation or known context, say so plainly.";
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ChatMessage {
+    pub role: String, // "system" | "user" | "assistant"
+    pub content: String,
 }
 
 #[derive(Serialize)]
@@ -43,29 +51,107 @@ pub struct LlmDonePayload {
     pub error: Option<String>,
 }
 
+#[derive(Clone, Serialize)]
+pub struct HealthStatus {
+    pub backend_ok: bool,
+    pub llm_reachable: bool,
+    pub endpoint: String,
+    pub detail: String,
+}
+
+fn models_url_from_chat_url(endpoint_url: &str) -> String {
+    let trimmed = endpoint_url.trim_end_matches('/');
+    if let Some(prefix) = trimmed.strip_suffix("/chat/completions") {
+        format!("{prefix}/models")
+    } else if trimmed.ends_with("/v1") {
+        format!("{trimmed}/models")
+    } else {
+        format!("{trimmed}/v1/models")
+    }
+}
+
+#[tauri::command]
+pub async fn check_health(endpoint_url: Option<String>) -> HealthStatus {
+    let chat_url = endpoint_url
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "http://127.0.0.1:11434/v1/chat/completions".to_string());
+    let probe_url = models_url_from_chat_url(&chat_url);
+
+    let client = match reqwest::Client::builder()
+        .timeout(Duration::from_millis(900))
+        .build()
+    {
+        Ok(c) => c,
+        Err(e) => {
+            return HealthStatus {
+                backend_ok: true,
+                llm_reachable: false,
+                endpoint: probe_url,
+                detail: format!("Client init error: {e}"),
+            };
+        }
+    };
+
+    match client.get(&probe_url).send().await {
+        Ok(resp) if resp.status().is_success() => HealthStatus {
+            backend_ok: true,
+            llm_reachable: true,
+            endpoint: probe_url,
+            detail: "Backend & LLM online".to_string(),
+        },
+        Ok(resp) => HealthStatus {
+            backend_ok: true,
+            llm_reachable: false,
+            endpoint: probe_url,
+            detail: format!("LLM returned HTTP {}", resp.status()),
+        },
+        Err(_) => HealthStatus {
+            backend_ok: true,
+            llm_reachable: false,
+            endpoint: probe_url,
+            detail: "LLM unreachable (shell & launcher ready)".to_string(),
+        },
+    }
+}
+
 #[tauri::command]
 pub async fn stream_local_llm(
     app: AppHandle,
     request_id: String,
     endpoint_url: String,
     model: String,
-    system_prompt: String,
+    system_prompt: Option<String>,
+    history: Option<Vec<ChatMessage>>,
     user_prompt: String,
 ) -> Result<(), String> {
     let client = reqwest::Client::new();
 
+    let resolved_system = system_prompt
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| XCT_SYSTEM_PROMPT.to_string());
+
+    let mut messages = vec![ChatMessage {
+        role: "system".to_string(),
+        content: resolved_system,
+    }];
+
+    if let Some(hist) = history {
+        let keep_from = hist.len().saturating_sub(8);
+        for msg in &hist[keep_from..] {
+            if msg.role == "user" || msg.role == "assistant" {
+                messages.push(msg.clone());
+            }
+        }
+    }
+
+    messages.push(ChatMessage {
+        role: "user".to_string(),
+        content: user_prompt,
+    });
+
     let payload = ChatCompletionRequest {
         model,
-        messages: vec![
-            ChatMessage {
-                role: "system".into(),
-                content: system_prompt,
-            },
-            ChatMessage {
-                role: "user".into(),
-                content: user_prompt,
-            },
-        ],
+        messages,
         stream: true,
         temperature: 0.2,
     };
@@ -88,7 +174,7 @@ pub async fn stream_local_llm(
                 error: Some(err_msg.clone()),
             },
         );
-        return Err(err_msg);
+        return Ok(());
     }
 
     let mut byte_stream = res.bytes_stream();

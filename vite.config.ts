@@ -4,6 +4,9 @@ import react from "@vitejs/plugin-react";
 import process from "node:process";
 const host = process.env.TAURI_DEV_HOST;
 
+// import { resolve } from "path";
+// import { fileURLToPath, URL } from "node:url";
+
 // https://vite.dev/config/
 export default defineConfig(() => ({
   plugins: [react()],
@@ -27,6 +30,19 @@ export default defineConfig(() => ({
     watch: {
       // 3. tell Vite to ignore watching `src-tauri`
       ignored: ["**/src-tauri/**"],
+    },
+  },
+  
+  build: {
+    rollupOptions: {
+      input: {
+        // main: resolve(__dirname, "index.html"),
+        // splash: resolve(__dirname, "splash.html"),
+        // main: new URL("./index.html", import.meta.url),
+        // splash: new URL("./splash.html", import.meta.url),
+        main: "./index.html",
+        splash: "./splash.html",
+      },
     },
   },
 }));
