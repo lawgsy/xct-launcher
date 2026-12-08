@@ -2,7 +2,7 @@
 pub mod plugins;
 pub mod state;
 
-use crate::js_host::{run_modyul_trigger, update_modyul_ctx, JsHostBridge};
+use crate::js_host::{list_modyuls, run_modyul_trigger, update_modyul_ctx, JsHostBridge};
 use crate::plugins::llm::{check_health, stream_local_llm};
 use crate::plugins::{
     PluginCallContext, PluginInfo, PluginRegistry, SharedPluginRegistry,
@@ -173,9 +173,17 @@ async fn run_plugin_command(
         let guard = registry.read().await;
         if prog.eq_ignore_ascii_case("help") {
             if let Some(topic) = args.first() {
-                if let Some(target_plugin) = guard.find_plugin_by_command_or_id(topic) {
-                    let inv = target_plugin.invocation();
-                    let h = target_plugin.help();
+                let matched_plugin = {
+                    let guard = registry.read().await;
+                    guard.find_plugin_by_command_or_id(topic).map(|p| {
+                        (
+                            p.invocation(),
+                            p.help(),
+                        )
+                    })
+                };
+
+                if let Some((inv, h)) = matched_plugin {
                     let _ = app.emit(
                         "shell://chunk",
                         crate::plugins::PluginOutputChunk {
@@ -184,18 +192,86 @@ async fn run_plugin_command(
                             line: h.detailed,
                         },
                     );
+                    let flags = if inv.allowed_flags.is_empty() {
+                        "-".to_string()
+                    } else {
+                        inv.allowed_flags.join(", ")
+                    };
+                    let aliases = if inv.aliases.is_empty() {
+                        "-".to_string()
+                    } else {
+                        inv.aliases.join(", ")
+                    };
                     let _ = app.emit(
                         "shell://chunk",
                         crate::plugins::PluginOutputChunk {
                             run_id: run_id.clone(),
                             stream: "stdout".into(),
                             line: format!(
-                                "Usage: {} | Examples: {}",
+                                "Usage: {} | Aliases: {} | Flags: {} | Examples: {}",
                                 inv.usage,
+                                aliases,
+                                flags,
                                 inv.examples.join(", ")
                             ),
                         },
                     );
+                } else if let Some(bridge) = app.try_state::<JsHostBridge>() {
+                    let bridge = bridge.inner().clone();
+                    let topic_lower = topic.to_lowercase();
+                    let bare_id = topic_lower.strip_prefix("modyul:").unwrap_or(&topic_lower);
+
+                    let matched_modyul = bridge.list_modyuls().await.ok().and_then(|list| {
+                        list.into_iter().find(|m| {
+                            m.id.eq_ignore_ascii_case(bare_id)
+                                || m.triggers.iter().any(|t| t.eq_ignore_ascii_case(topic))
+                        })
+                    });
+
+                    if let Some(m) = matched_modyul {
+                        let _ = app.emit(
+                            "shell://chunk",
+                            crate::plugins::PluginOutputChunk {
+                                run_id: run_id.clone(),
+                                stream: "stdout".into(),
+                                line: m.help.detailed,
+                            },
+                        );
+                        let flags = if m.invocation.allowed_flags.is_empty() {
+                            "-".to_string()
+                        } else {
+                            m.invocation.allowed_flags.join(", ")
+                        };
+                        let aliases = if m.invocation.aliases.is_empty() {
+                            "-".to_string()
+                        } else {
+                            m.invocation.aliases.join(", ")
+                        };
+                        let _ = app.emit(
+                            "shell://chunk",
+                            crate::plugins::PluginOutputChunk {
+                                run_id: run_id.clone(),
+                                stream: "stdout".into(),
+                                line: format!(
+                                    "Triggers: {} | Usage: {} | Aliases: {} | Flags: {} | Examples: {}",
+                                    m.triggers.join(", "),
+                                    m.invocation.usage,
+                                    aliases,
+                                    flags,
+                                    m.invocation.examples.join(", ")
+                                ),
+                            },
+                        );
+                    } else {
+                        let _ = app.emit(
+                            "shell://chunk",
+                            crate::plugins::PluginOutputChunk {
+                                run_id: run_id.clone(),
+                                stream: "stderr".into(),
+                                line: format!("No help found for '{topic}'."),
+                            },
+                        );
+                    }
                 } else {
                     let _ = app.emit(
                         "shell://chunk",
@@ -207,23 +283,59 @@ async fn run_plugin_command(
                     );
                 }
             } else {
-                for p in guard.list_plugins() {
-                    let status = if p.enabled { "on" } else { "off" };
-                    let cmds = if p.commands.is_empty() {
-                        "-".to_string()
-                    } else {
-                        p.commands.join(", ")
-                    };
+                let plugin_lines: Vec<String> = {
+                    let guard = registry.read().await;
+                    guard
+                        .list_plugins()
+                        .into_iter()
+                        .map(|p| {
+                            let status = if p.enabled { "on" } else { "off" };
+                            let cmds = if p.commands.is_empty() {
+                                "-".to_string()
+                            } else {
+                                p.commands.join(", ")
+                            };
+                            format!("[{status}] ({cmds}) — {}", p.help.short)
+                        })
+                        .collect()
+                };
+
+                for line in plugin_lines {
                     let _ = app.emit(
                         "shell://chunk",
                         crate::plugins::PluginOutputChunk {
                             run_id: run_id.clone(),
                             stream: "stdout".into(),
-                            line: format!("[{status}] ({cmds}) — {}", p.help.short),
+                            line,
                         },
                     );
                 }
+
+                if let Some(bridge) = app.try_state::<JsHostBridge>() {
+                    let bridge = bridge.inner().clone();
+                    if let Ok(modyuls) = bridge.list_modyuls().await {
+                        for m in modyuls {
+                            let triggers = if m.triggers.is_empty() {
+                                "-".to_string()
+                            } else {
+                                m.triggers.join(", ")
+                            };
+                            let _ = app.emit(
+                                "shell://chunk",
+                                crate::plugins::PluginOutputChunk {
+                                    run_id: run_id.clone(),
+                                    stream: "stdout".into(),
+                                    line: format!(
+                                        "[modyul:{}] ({triggers}) — {}",
+                                        m.id, m.invocation.usage
+                                    ),
+                                },
+                            );
+                        }
+                    }
+                }
             }
+
             let _ = app.emit(
                 "shell://done",
                 crate::plugins::PluginOutputDone {
@@ -233,10 +345,37 @@ async fn run_plugin_command(
             );
             return Ok(());
         }
+        //      else {
+        //         for p in guard.list_plugins() {
+        //             let status = if p.enabled { "on" } else { "off" };
+        //             let cmds = if p.commands.is_empty() {
+        //                 "-".to_string()
+        //             } else {
+        //                 p.commands.join(", ")
+        //             };
+        //             let _ = app.emit(
+        //                 "shell://chunk",
+        //                 crate::plugins::PluginOutputChunk {
+        //                     run_id: run_id.clone(),
+        //                     stream: "stdout".into(),
+        //                     line: format!("[{status}] ({cmds}) — {}", p.help.short),
+        //                 },
+        //             );
+        //         }
+        //     }
+        //     let _ = app.emit(
+        //         "shell://done",
+        //         crate::plugins::PluginOutputDone {
+        //             run_id,
+        //             code: Some(0),
+        //         },
+        //     );
+        //     return Ok(());
+        // }
 
         guard.resolve_command(prog)
     };
-    
+
     let Some(plugin) = plugin else {
         // Fallback: try running `prog` as a JS modyul trigger
         if let Some(bridge) = app.try_state::<JsHostBridge>() {
@@ -413,6 +552,7 @@ pub fn run() {
             run_plugin_command,
             run_modyul_trigger,
             update_modyul_ctx,
+            list_modyuls,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

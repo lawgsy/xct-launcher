@@ -4,6 +4,24 @@ import path from "node:path";
 export default {
   triggers: ["greet", "ping"],
 
+  invocation: {
+    usage: "greet <name> [punctuation] | ping [target]",
+    aliases: ["ping"],
+    allowedFlags: ["--loud", "-q"],
+    examples: [
+      'greet Ada "!"',
+      "ping 127.0.0.1",
+    ],
+  },
+
+  help: {
+    short: "Greet someone or run a quick ping check",
+    detailed:
+      "Hello Modyul\n" +
+      "  greet <name> [punctuation]   Emit a greeting.\n" +
+      "  ping [target]                Emit a pong/ping check.",
+  },
+
   async initialize(ctx) {
     ctx.log.info(`Hello modyul initialized on ${os.platform()}`);
     const notePath = path.join(os.tmpdir(), "xct-hello-modyul.txt");

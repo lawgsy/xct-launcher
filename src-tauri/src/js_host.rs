@@ -9,6 +9,15 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{ChildStdin, Command};
 use tokio::sync::{oneshot, Mutex};
+use crate::plugins::{HelpSpec, InvocationSpec};
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct ModyulInfo {
+    pub id: String,
+    pub triggers: Vec<String>,
+    pub invocation: InvocationSpec,
+    pub help: HelpSpec,
+}
 
 #[derive(Debug, serde::Deserialize)]
 #[serde(tag = "type")]
@@ -265,6 +274,11 @@ impl JsHostBridge {
         map.insert("patch".into(), patch);
         self.send_cmd("update_ctx", map).await
     }
+
+    pub async fn list_modyuls(&self) -> Result<Vec<ModyulInfo>, String> {
+        let val = self.send_cmd("list_modyuls", serde_json::Map::new()).await?;
+        serde_json::from_value(val).map_err(|e| format!("Failed parsing modyul list: {e}"))
+    }
 }
 
 #[tauri::command]
@@ -282,4 +296,11 @@ pub async fn update_modyul_ctx(
     patch: Value,
 ) -> Result<Value, String> {
     bridge.update_ctx(patch).await
+}
+
+#[tauri::command]
+pub async fn list_modyuls(
+    bridge: State<'_, JsHostBridge>,
+) -> Result<Vec<ModyulInfo>, String> {
+    bridge.list_modyuls().await
 }

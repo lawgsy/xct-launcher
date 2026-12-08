@@ -120,11 +120,22 @@ export class ModyulManager {
         registeredTriggers.push(word);
       }
 
+      // this.modyuls.set(modyulId, {
+      //   id: modyulId,
+      //   module: modyul,
+      //   ctxStore,
+      //   triggers: registeredTriggers,
+      // });
+      const invocation = normalizeInvocation(modyulId, registeredTriggers, modyul.invocation);
+      const help = normalizeHelp(modyulId, invocation, modyul.help);
+
       this.modyuls.set(modyulId, {
         id: modyulId,
         module: modyul,
         ctxStore,
         triggers: registeredTriggers,
+        invocation,
+        help,
       });
 
       this.emitEvent(modyulId, "log", {
@@ -231,6 +242,13 @@ rl.on("line", async (line) => {
     } else if (msg.action === "reload") {
       await manager.discoverAndLoad();
       result = { reloaded: true };
+    } else if (msg.action === "list_modyuls") {
+      result = Array.from(manager.modyuls.values()).map((rec) => ({
+        id: rec.id,
+        triggers: rec.triggers,
+        invocation: rec.invocation,
+        help: rec.help,
+      }));
     } else {
       throw new Error(`Unknown action: ${msg.action}`);
     }
@@ -245,3 +263,49 @@ rl.on("line", async (line) => {
     });
   }
 });
+
+function normalizeInvocation(modyulId, triggers, raw) {
+  const primary = triggers[0] ?? modyulId;
+  const spec = raw && typeof raw === "object" ? raw : {};
+
+  const aliases = Array.isArray(spec.aliases)
+    ? spec.aliases.map(String)
+    : Array.isArray(spec.alias)
+      ? spec.alias.map(String)
+      : triggers.slice(1);
+
+  const allowedFlags = Array.isArray(spec.allowed_flags)
+    ? spec.allowed_flags.map(String)
+    : Array.isArray(spec.allowedFlags)
+      ? spec.allowedFlags.map(String)
+      : [];
+
+  const examples =
+    Array.isArray(spec.examples) && spec.examples.length > 0
+      ? spec.examples.map(String)
+      : [primary];
+
+  return {
+    usage:
+      typeof spec.usage === "string" && spec.usage.trim()
+        ? spec.usage.trim()
+        : `${primary} [args...]`,
+    aliases,
+    allowed_flags: allowedFlags,
+    examples,
+  };
+}
+
+function normalizeHelp(modyulId, invocation, rawHelp) {
+  const h = rawHelp && typeof rawHelp === "object" ? rawHelp : {};
+  return {
+    short:
+      typeof h.short === "string" && h.short.trim()
+        ? h.short.trim()
+        : `${modyulId} modyul`,
+    detailed:
+      typeof h.detailed === "string" && h.detailed.trim()
+        ? h.detailed.trim()
+        : `${modyulId} modyul\nUsage: ${invocation.usage}`,
+  };
+}
