@@ -67,6 +67,7 @@ export function App() {
   const [llmPhase, setLlmPhase] = useState<LlmPhase>("idle");
   const [plugins, setPlugins] = useState<PluginInfo[]>([]);
   const [showPluginDrawer, setShowPluginDrawer] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
   const [logs, setLogs] = useState<LogEntry[]>([
     {
       id: "welcome-1",
@@ -80,6 +81,7 @@ export function App() {
 
   const inputRef = useRef<HTMLInputElement | null>(null);
   const outputRef = useRef<HTMLDivElement | null>(null);
+  const menuAnchorRef = useRef<HTMLDivElement | null>(null);
   const activeAiLogIdRef = useRef<string | null>(null);
   const pendingAiPromptRef = useRef<string | null>(null);
   const pendingAiTextRef = useRef<string>("");
@@ -159,6 +161,19 @@ export function App() {
     }
   };
 
+  const handleOpenDevTools = async () => {
+    setMenuOpen(false);
+    isDevToolsOpenRef.current = true;
+    try {
+      await invoke("open_devtools");
+    } catch (err) {
+      setLogs((prev) => [
+        ...prev,
+        { id: crypto.randomUUID(), kind: "stderr", text: `DevTools error: ${String(err)}` },
+      ]);
+    }
+  };
+
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
   }, [theme]);
@@ -170,6 +185,17 @@ export function App() {
   }, [logs]);
 
   useEffect(() => {
+    if (!menuOpen) return;
+    const onDocMouseDown = (e: MouseEvent) => {
+      if (menuAnchorRef.current && !menuAnchorRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onDocMouseDown);
+    return () => document.removeEventListener("mousedown", onDocMouseDown);
+  }, [menuOpen]);
+
+  useEffect(() => {
     focusPromptInput();
     void refreshPlugins();
 
@@ -179,11 +205,14 @@ export function App() {
     const onWindowKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
+        if (menuOpen) {
+          setMenuOpen(false);
+          return;
+        }
         void invoke("hide_launcher");
       } else if (e.key === "F12") {
         e.preventDefault();
-        isDevToolsOpenRef.current = true;
-        void invoke("open_devtools");
+        void handleOpenDevTools();
       }
     };
 
@@ -259,6 +288,7 @@ export function App() {
       const appWindow = getCurrentWindow();
       const u5 = await appWindow.onFocusChanged(({ payload: focused }) => {
         if (!focused && !disposed && !isDevToolsOpenRef.current) {
+          setMenuOpen(false);
           void invoke("hide_launcher");
         }
       });
@@ -284,7 +314,7 @@ export function App() {
       window.removeEventListener("keydown", onWindowKeyDown);
       unlistens.forEach((fn) => fn());
     };
-  }, []);
+  }, [menuOpen]);
 
   const handleWindowMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
     if (!e.ctrlKey || e.button !== 0) return;
@@ -296,6 +326,7 @@ export function App() {
   };
 
   const toggleWindowVisibility = async () => {
+    setMenuOpen(false);
     try {
       await invoke("toggle_launcher");
     } catch (err) {
@@ -307,6 +338,7 @@ export function App() {
   };
 
   const switchMode = (nextMode?: LauncherMode) => {
+    setMenuOpen(false);
     const target: LauncherMode = nextMode ?? (mode === "shell" ? "ai" : "shell");
     if (target === mode) {
       inputRef.current?.focus();
@@ -322,6 +354,7 @@ export function App() {
   };
 
   const handleStopProcess = async () => {
+    setMenuOpen(false);
     if (!activeRunId || !activeRunKind) return;
 
     const idToCancel = activeRunId;
@@ -329,7 +362,6 @@ export function App() {
 
     try {
       if (kindToCancel === "shell") {
-        // Legacy shell process cancellation if re-enabled
         await invoke("cancel_shell_command", { runId: idToCancel }).catch(() => {});
       } else {
         activeAiLogIdRef.current = null;
@@ -353,6 +385,7 @@ export function App() {
 
   const handleSubmit = async (e?: React.FormEvent) => {
     e?.preventDefault();
+    setMenuOpen(false);
     const raw = input.trim();
     if (!raw) return;
 
@@ -388,6 +421,10 @@ export function App() {
     }
 
     const lower = payloadText.toLowerCase();
+    if (lower === "devtools") {
+      await handleOpenDevTools();
+      return;
+    }
     if (lower === "plugins") {
       await refreshPlugins();
       setShowPluginDrawer((prev) => !prev);
@@ -486,6 +523,10 @@ export function App() {
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === "Escape") {
       e.preventDefault();
+      if (menuOpen) {
+        setMenuOpen(false);
+        return;
+      }
       void toggleWindowVisibility();
       return;
     }
@@ -540,118 +581,46 @@ export function App() {
           : `${DEFAULT_LLM_MODEL} · ${Math.floor(chatHistory.length / 2)} turns`
       : "plugins · safe";
 
+  const statusCornerClass =
+    mode === "ai" && llmPhase === "thinking"
+      ? "xct-status-corner--thinking"
+      : mode === "ai" && llmPhase === "streaming"
+        ? "xct-status-corner--streaming"
+        : "";
+
   return (
     <div
       className="xct-shell"
       data-theme={theme}
       onMouseDown={handleWindowMouseDown}
     >
-      <form className="xct-topbar" onSubmit={handleSubmit}>
-        <div className="xct-input-wrap">
-          <span className="xct-prompt-prefix" aria-hidden="true">
-            <span
-              className={`xct-prompt-indicator ${indicatorClass}`}
-              title={mode === "ai" ? `LLM status: ${llmPhase}` : "Plugin mode"}
-              aria-hidden="true"
-            >
-              {mode === "shell" ? "$" : "?"}
-            </span>
-          </span>
-          <input
-            ref={inputRef}
-            className="xct-input"
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            onKeyDown={handleKeyDown}
-            placeholder={
-              mode === "shell"
-                ? "Run command (help, plugins, calc, convert, ls, clear)..."
-                : "Ask local LLM ('clear' wipes output, 'reset' clears memory)..."
-            }
-            spellCheck={false}
-            autoComplete="off"
-          />
-        </div>
+      <div className="xct-output-wrap">
+        <main ref={outputRef} className="xct-output" role="log" aria-live="polite">
+          {logs.map((entry) => {
+            const kindClass =
+              entry.kind === "stderr"
+                ? "xct-line--stderr"
+                : entry.kind === "system"
+                  ? "xct-line--system"
+                  : entry.kind === "command"
+                    ? "xct-line--command"
+                    : "";
 
-        <span
-          className={`xct-model-status ${
-            mode === "ai" && llmPhase === "thinking"
-              ? "xct-model-status--thinking"
-              : mode === "ai" && llmPhase === "streaming"
-                ? "xct-model-status--streaming"
-                : ""
-          }`}
-        >
+            return (
+              <div key={entry.id} className={`xct-line ${kindClass}`}>
+                <FormattedLine text={entry.text} />
+              </div>
+            );
+          })}
+        </main>
+
+        <span className={`xct-status-corner ${statusCornerClass}`}>
           {statusLabel}
         </span>
-
-        <button
-          type="button"
-          className="xct-ctrl-btn"
-          onClick={() => switchMode()}
-          title="Switch mode (Alt+C or Ctrl+M)"
-        >
-          {mode === "shell" ? "SHELL" : "AI"}
-        </button>
-
-        <button
-          type="button"
-          className="xct-ctrl-btn"
-          onClick={() => {
-            void refreshPlugins();
-            setShowPluginDrawer((v) => !v);
-          }}
-          title="Toggle plugin manager"
-        >
-          PLUGINS
-        </button>
-
-        {activeRunId && (
-          <button
-            type="button"
-            className="xct-ctrl-btn xct-ctrl-btn--stop"
-            onClick={handleStopProcess}
-            title="Stop running process"
-          >
-            STOP
-          </button>
-        )}
-
-        <button
-          type="button"
-          className="xct-ctrl-btn"
-          onClick={() =>
-            setTheme((t) => (t === "xct-sage" ? "xct-dark" : "xct-sage"))
-          }
-          title="Toggle theme"
-        >
-          THEME
-        </button>
-
-        <button
-          type="button"
-          className="xct-ctrl-btn"
-          onClick={() => void toggleWindowVisibility()}
-          title="Hide launcher window (Esc)"
-        >
-          HIDE
-        </button>
-
-        <div className="xct-badge" title="xct launcher (Ctrl+Drag to move)">
-          XCT
-        </div>
-      </form>
+      </div>
 
       {showPluginDrawer && (
-        <section
-          aria-label="Plugin manager"
-          style={{
-            padding: "8px 12px",
-            borderBottom: "1px solid var(--output-border)",
-            background: "var(--bar-bg)",
-            fontSize: "12px",
-          }}
-        >
+        <section aria-label="Plugin manager" className="xct-plugin-drawer">
           <div
             style={{
               display: "flex",
@@ -663,7 +632,7 @@ export function App() {
           >
             <strong>Plugins ({plugins.length})</strong>
             <div style={{ display: "flex", gap: "6px" }}>
-              <button
+              {/* <button
                 type="button"
                 className="xct-ctrl-btn"
                 onClick={() => void handleSetAllPlugins(true)}
@@ -676,13 +645,20 @@ export function App() {
                 onClick={() => void handleSetAllPlugins(false)}
               >
                 DISABLE ALL
-              </button>
+              </button> */}
               <button
                 type="button"
                 className="xct-ctrl-btn"
                 onClick={() => void handleReloadPlugins()}
               >
                 RELOAD
+              </button>
+              <button
+                type="button"
+                className="xct-ctrl-btn"
+                onClick={() => void setShowPluginDrawer(false)}
+              >
+                CLOSE PLUGIN DRAWER
               </button>
             </div>
           </div>
@@ -715,24 +691,142 @@ export function App() {
         </section>
       )}
 
-      <main ref={outputRef} className="xct-output" role="log" aria-live="polite">
-        {logs.map((entry) => {
-          const kindClass =
-            entry.kind === "stderr"
-              ? "xct-line--stderr"
-              : entry.kind === "system"
-                ? "xct-line--system"
-                : entry.kind === "command"
-                  ? "xct-line--command"
-                  : "";
+      <form className="xct-topbar" onSubmit={handleSubmit}>
+        <div className="xct-input-wrap">
+          <span className="xct-prompt-prefix" aria-hidden="true">
+            <span
+              className={`xct-prompt-indicator ${indicatorClass}`}
+              title={mode === "ai" ? `LLM status: ${llmPhase}` : "Plugin mode"}
+              aria-hidden="true"
+            >
+              {mode === "shell" ? "$" : "?"}
+            </span>
+          </span>
+          <input
+            ref={inputRef}
+            className="xct-input"
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={handleKeyDown}
+            placeholder={
+              mode === "shell"
+                ? "Run command (help, plugins, calc, convert, ls, clear)..."
+                : "Ask local LLM ('clear' wipes output, 'reset' clears memory)..."
+            }
+            spellCheck={false}
+            autoComplete="off"
+          />
+        </div>
 
-          return (
-            <div key={entry.id} className={`xct-line ${kindClass}`}>
-              <FormattedLine text={entry.text} />
+        {activeRunId && (
+          <button
+            type="button"
+            className="xct-ctrl-btn xct-ctrl-btn--stop"
+            onClick={handleStopProcess}
+            title="Stop running process"
+          >
+            STOP
+          </button>
+        )}
+
+        <div className="xct-menu-anchor" ref={menuAnchorRef}>
+          {menuOpen && (
+            <div className="xct-dropdown" role="menu" aria-label="XCT actions">
+              <button
+                type="button"
+                role="menuitem"
+                className="xct-dropdown-item"
+                onClick={() => switchMode()}
+              >
+                <span>Mode: {mode === "shell" ? "AI" : "SHELL"}</span>
+                <span className="xct-dropdown-meta">Alt+C</span>
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                className="xct-dropdown-item"
+                onClick={() => {
+                  setMenuOpen(false);
+                  void refreshPlugins();
+                  setShowPluginDrawer((v) => !v);
+                }}
+              >
+                <span>Plugins</span>
+                <span className="xct-dropdown-meta">
+                  {showPluginDrawer ? "CLOSE" : `${plugins.length}`}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                className="xct-dropdown-item"
+                onClick={() => {
+                  setMenuOpen(false);
+                  setTheme((t) => (t === "xct-sage" ? "xct-dark" : "xct-sage"));
+                }}
+              >
+                <span>Theme</span>
+                <span className="xct-dropdown-meta">
+                  {theme === "xct-sage" ? "SAGE -> DARK" : "DARK -> SAGE"}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                className="xct-dropdown-item"
+                onClick={() => void handleOpenDevTools()}
+              >
+                <span>DevTools</span>
+                <span className="xct-dropdown-meta">F12</span>
+              </button>
+
+              {activeRunId && (
+                <>
+                  <div className="xct-dropdown-sep" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="xct-dropdown-item xct-dropdown-item--danger"
+                    onClick={handleStopProcess}
+                  >
+                    <span>Stop Run</span>
+                    <span className="xct-dropdown-meta">{activeRunId.slice(0, 6)}</span>
+                  </button>
+                </>
+              )}
+
+              <div className="xct-dropdown-sep" />
+
+              <button
+                type="button"
+                role="menuitem"
+                className="xct-dropdown-item"
+                onClick={() => void toggleWindowVisibility()}
+              >
+                <span>Hide Window</span>
+                <span className="xct-dropdown-meta">Esc</span>
+              </button>
             </div>
-          );
-        })}
-      </main>
+          )}
+
+          <button
+            type="button"
+            className="xct-badge"
+            aria-expanded={menuOpen}
+            aria-haspopup="menu"
+            onClick={() => setMenuOpen((o) => !o)}
+            title="XCT menu (Ctrl+Drag background to move)"
+          >
+            <span>XCT</span>
+            <span className="xct-badge-caret" aria-hidden="true">
+              {menuOpen ? "▾" : "▴"}
+            </span>
+          </button>
+        </div>
+      </form>
     </div>
   );
 }
