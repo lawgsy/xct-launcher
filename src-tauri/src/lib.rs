@@ -146,13 +146,30 @@ async fn set_all_plugins_enabled(
     guard.set_all_plugins_enabled(enabled)
 }
 
+// #[tauri::command]
+// async fn reload_plugins(
+//     app: AppHandle,
+//     registry: State<'_, SharedPluginRegistry>,
+// ) -> Result<(), String> {
+//     let mut guard = registry.write().await;
+//     guard.load_all(&app).await
+// }
 #[tauri::command]
 async fn reload_plugins(
     app: AppHandle,
     registry: State<'_, SharedPluginRegistry>,
 ) -> Result<(), String> {
-    let mut guard = registry.write().await;
-    guard.load_all(&app).await
+    {
+        let mut guard = registry.write().await;
+        guard.load_all(&app).await?;
+    }
+
+    if let Some(bridge) = app.try_state::<JsHostBridge>() {
+        let bridge = bridge.inner().clone();
+        let _ = bridge.reload_modyuls().await?;
+    }
+
+    Ok(())
 }
 
 #[tauri::command]

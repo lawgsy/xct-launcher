@@ -319,6 +319,10 @@ impl JsHostBridge {
         }
         Ok(list)
     }
+
+    pub async fn reload_modyuls(&self) -> Result<Value, String> {
+        self.send_cmd("reload", serde_json::Map::new()).await
+    }
 }
 
 #[tauri::command]

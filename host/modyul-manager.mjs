@@ -3,6 +3,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { watch } from "node:fs";
 import readline from "node:readline";
 
 const execFileAsync = promisify(execFile);
@@ -13,6 +14,10 @@ function createModyulContext(modyulId, emitEvent) {
     fs: {
       readText: (filePath) => fs.readFile(filePath, "utf8"),
       writeText: (filePath, content) => fs.writeFile(filePath, content, "utf8"),
+      appendText: async (filePath, content) => {
+        await fs.mkdir(path.dirname(filePath), { recursive: true });
+        await fs.appendFile(filePath, content, "utf8");
+      },
       exists: async (filePath) => {
         try {
           await fs.access(filePath);
@@ -74,10 +79,13 @@ export class ModyulManager {
     this.reloadCounter = 0;
   }
 
-  async discoverAndLoad() {
+  async discoverAndLoad({ runInitialize = false } = {}) {
     await fs.mkdir(this.modyulsDir, { recursive: true });
     const entries = await fs.readdir(this.modyulsDir, { withFileTypes: true });
     this.reloadCounter += 1;
+
+    this.modyuls.clear();
+    this.triggerIndex.clear();
 
     for (const entry of entries) {
       if (!entry.isDirectory()) continue;
@@ -94,30 +102,54 @@ export class ModyulManager {
         continue;
       }
 
-      const ctxStore = createModyulContext(modyulId, this.emitEvent);
-      const moduleUrl = `${pathToFileURL(entryPath).href}?reload=${this.reloadCounter}`;
-      const imported = await import(moduleUrl);
-      const modyul =
-        typeof imported.default === "function"
-          ? await imported.default(ctxStore.get())
-          : imported.default ?? imported;
+      try {
+        const ctxStore = createModyulContext(modyulId, this.emitEvent);
+        const moduleUrl = `${pathToFileURL(entryPath).href}?reload=${this.reloadCounter}`;
+        const imported = await import(moduleUrl);
+        const modyul =
+          typeof imported.default === "function"
+            ? await imported.default(ctxStore.get())
+            : imported.default ?? imported;
 
-      const triggers = Array.isArray(modyul.triggers)
-        ? modyul.triggers.map((t) => String(t).trim()).filter(Boolean)
-        : [];
+        const triggers = Array.isArray(modyul.triggers)
+          ? modyul.triggers.map((t) => String(t).trim()).filter(Boolean)
+          : [];
 
-      const registeredTriggers = [];
-      for (const word of triggers) {
-        if (this.triggerIndex.has(word)) {
-          const owner = this.triggerIndex.get(word);
-          this.emitEvent(modyulId, "log", {
-            level: "warn",
-            message: `Trigger "${word}" already claimed by "${owner}"; ignoring duplicate in "${modyulId}".`,
-          });
-          continue;
+        const registeredTriggers = [];
+        for (const word of triggers) {
+          if (this.triggerIndex.has(word)) {
+            const owner = this.triggerIndex.get(word);
+            this.emitEvent(modyulId, "log", {
+              level: "warn",
+              message: `Trigger "${word}" already claimed by "${owner}"; ignoring duplicate in "${modyulId}".`,
+            });
+            continue;
+          }
+          this.triggerIndex.set(word, modyulId);
+          registeredTriggers.push(word);
         }
-        this.triggerIndex.set(word, modyulId);
-        registeredTriggers.push(word);
+
+        const invocation = normalizeInvocation(modyulId, registeredTriggers, modyul.invocation);
+        const help = normalizeHelp(modyulId, invocation, modyul.help);
+
+        this.modyuls.set(modyulId, {
+          id: modyulId,
+          module: modyul,
+          ctxStore,
+          triggers: registeredTriggers,
+          invocation,
+          help,
+        });
+
+        this.emitEvent(modyulId, "log", {
+          level: "info",
+          message: `Loaded modyul "${modyulId}" with triggers: [${registeredTriggers.join(", ")}]`,
+        });
+      } catch (err) {
+        this.emitEvent(modyulId, "log", {
+          level: "error",
+          message: `Failed loading ${modyulId}: ${err instanceof Error ? err.message : String(err)}`,
+        });
       }
 
       // this.modyuls.set(modyulId, {
@@ -125,23 +157,18 @@ export class ModyulManager {
       //   module: modyul,
       //   ctxStore,
       //   triggers: registeredTriggers,
+      //   invocation,
+      //   help,
       // });
-      const invocation = normalizeInvocation(modyulId, registeredTriggers, modyul.invocation);
-      const help = normalizeHelp(modyulId, invocation, modyul.help);
 
-      this.modyuls.set(modyulId, {
-        id: modyulId,
-        module: modyul,
-        ctxStore,
-        triggers: registeredTriggers,
-        invocation,
-        help,
-      });
+      // this.emitEvent(modyulId, "log", {
+      //   level: "info",
+      //   message: `Loaded modyul "${modyulId}" with triggers: [${registeredTriggers.join(", ")}]`,
+      // });
+    }
 
-      this.emitEvent(modyulId, "log", {
-        level: "info",
-        message: `Loaded modyul "${modyulId}" with triggers: [${registeredTriggers.join(", ")}]`,
-      });
+    if (runInitialize) {
+      await this.runLifecycle("initialize");
     }
   }
 
@@ -211,6 +238,74 @@ const manager = new ModyulManager(modyulsDir, (modyulId, event, payload) => {
 await manager.discoverAndLoad();
 sendJson({ type: "ready" });
 
+// WATCH SETUP
+let watchTimer = null;
+let reloading = false;
+
+const WATCHED_EXTS = new Set([".mjs", ".js", ".json"]);
+
+const shouldTriggerReload = (filename) => {
+  if (!filename) return true; // directory create/delete on some platforms
+  const base = path.basename(filename);
+  if (base.startsWith(".")) return false; // ignore temp/hidden editor swap files
+  const ext = path.extname(base).toLowerCase();
+  return ext === "" || WATCHED_EXTS.has(ext);
+};
+
+
+const scheduleReload = (filename) => {
+  if (watchTimer) clearTimeout(watchTimer);
+  watchTimer = setTimeout(async () => {
+    if (reloading) return;
+    reloading = true;
+    // console.log(`Detected change in modyuls (${filename ?? "unknown"}), reloading...`);
+    try {
+      sendJson({
+        type: "event",
+        modyulId: "xct_host",
+        event: "log",
+        payload: {
+          level: "info",
+          message: `Detected change in modyuls (${filename ?? "unknown"}), reloading...`,
+        },
+      });
+      await manager.discoverAndLoad({ runInitialize: true });
+    } catch (err) {
+      sendJson({
+        type: "event",
+        modyulId: "xct_host",
+        event: "log",
+        payload: {
+          level: "error",
+          message: `Auto-reload failed: ${err instanceof Error ? err.message : String(err)}`,
+        },
+      });
+    } finally {
+      reloading = false;
+    }
+  }, 150);
+};
+
+try {
+  watch(modyulsDir, { recursive: true }, (_eventType, filename) => {
+    if (reloading) return;
+    if (!shouldTriggerReload(filename)) return;
+    scheduleReload(filename);
+  });
+} catch (err) {
+  sendJson({
+    type: "event",
+    modyulId: "xct_host",
+    event: "log",
+    payload: {
+      level: "warn",
+      message: `Directory watch unavailable: ${err instanceof Error ? err.message : String(err)}`,
+    },
+  });
+}
+
+// END WATCH SETUP
+
 const rl = readline.createInterface({
   input: process.stdin,
   crlfDelay: Infinity,
@@ -240,8 +335,9 @@ rl.on("line", async (line) => {
       manager.updateAllContexts(msg.patch ?? {});
       result = { updated: true };
     } else if (msg.action === "reload") {
-      await manager.discoverAndLoad();
-      result = { reloaded: true };
+      await manager.runLifecycle("wrap_up"); // unload module
+      await manager.discoverAndLoad({ runInitialize: true });
+      result = { reloaded: true, count: manager.modyuls.size };
     } else if (msg.action === "list_modyuls") {
       result = Array.from(manager.modyuls.values()).map((rec) => ({
         id: rec.id,
