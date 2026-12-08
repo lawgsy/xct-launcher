@@ -156,6 +156,16 @@ async fn reload_plugins(
 }
 
 #[tauri::command]
+async fn set_modyul_enabled(
+    bridge: State<'_, JsHostBridge>,
+    modyul_id: String,
+    enabled: bool,
+) -> Result<(), String> {
+    bridge.set_modyul_enabled(&modyul_id, enabled).await;
+    Ok(())
+}
+
+#[tauri::command]
 async fn run_plugin_command(
     app: AppHandle,
     registry: State<'_, SharedPluginRegistry>,
@@ -384,6 +394,10 @@ async fn run_plugin_command(
                 .map(|s| serde_json::Value::String(s.clone()))
                 .collect();
 
+            if !bridge.is_trigger_enabled(prog).await {
+                return Err(format!("Modyul for trigger '{prog}' is disabled."));
+            }
+
             match bridge.trigger(prog, json_args).await {
                 Ok(val) => {
                     let _ = app.emit(
@@ -553,6 +567,7 @@ pub fn run() {
             run_modyul_trigger,
             update_modyul_ctx,
             list_modyuls,
+            set_modyul_enabled,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

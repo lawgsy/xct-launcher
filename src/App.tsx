@@ -41,7 +41,7 @@ interface ChatTurn {
   content: string;
 }
 
-interface PluginInfo {
+interface ModyulInfo {
   id: string;
   name: string;
   tier: "built_in" | "user";
@@ -54,8 +54,70 @@ interface PluginInfo {
 const DEFAULT_LLM_ENDPOINT = "http://localhost:11434/v1/chat/completions";
 const DEFAULT_LLM_MODEL = "qwen2.5-coder:7b";
 
-const XCT_SYSTEM_PROMPT =
-  "You are the built-in assistant inside XCT (eXeCuTe), a keyboard-first launcher built with Tauri v2, Rust, and React/Vite by Rusty. Be concise, direct, and technical. Do not invent facts, user names, or placeholder values like '[Your Name]'. If something is not in the conversation or known context, say so plainly.";
+function buildDynamicSystemPrompt(params: {
+  mode: LauncherMode;
+  theme: "xct-sage" | "xct-dark";
+  model: string;
+  modyuls: ModyulInfo[];
+}): string {
+  const { mode, theme, model, modyuls } = params;
+
+  const formatModyulList = (items: ModyulInfo[]) => {
+    if (items.length === 0) return "  (none)";
+    return items
+      .map((p) => {
+        const state = p.enabled ? "enabled" : "disabled";
+        const cmds = p.commands.length > 0 ? p.commands.join(", ") : "no commands";
+        const lock = p.protected ? ", protected" : "";
+        return `  - ${p.name} (id: ${p.id}, ${state}${lock}, prio ${p.priority}): [${cmds}]`;
+      })
+      .join("\n");
+  };
+
+  const userModyuls = modyuls.filter((p) => p.tier === "user");
+  const builtInModyuls = modyuls.filter((p) => p.tier === "built_in");
+
+  return [
+    "You are the built-in assistant inside XCT (eXeCuTe), a keyboard-first launcher built with Tauri v2, Rust, and React/Vite by Rusty.",
+    "Be friendly, concise and direct. Do not invent facts, user names, or placeholder values like '[Your Name]'.",
+    "Be spontaneous and creative when appropriate, but do not fabricate information and do not force yourself upon the user.",
+    "If something is not in the conversation or known context, say so plainly.",
+    "",
+    "Current Launcher State:",
+    `- Active mode: ${mode.toUpperCase()}`,
+    `- Active theme: ${theme}`,
+    `- Active model: ${model}`,
+    `- Built-in slash/mode prefixes: '?' or '/ai ' for AI, '>' or '/sh ' for shell/modyul commands, 'clear' to wipe logs, 'reset' to clear chat history, 'modyuls' to toggle the modyul drawer, 'devtools' to open DevTools.`,
+    "",
+    "User Modyuls:",
+    formatModyulList(userModyuls),
+    "",
+    "Built-in Plugins:",
+    formatModyulList(builtInModyuls),
+    "",
+    "When a user asks about available tools or commands, reference only the enabled modyuls above and note if a helpful modyul is currently disabled.",
+  ].join("\n");
+}
+
+// let XCT_SYSTEM_PROMPT =
+//   "You are the built-in assistant inside XCT (eXeCuTe), a keyboard-first launcher built with Tauri v2, Rust, and React/Vite by Rusty. Be concise, direct, and technical. Do not invent facts, user names, or placeholder values like '[Your Name]'. If something is not in the conversation or known context, say so plainly.";
+
+
+interface JsModyulRaw {
+  id: string;
+  triggers: string[];
+  invocation: {
+    usage: string;
+    aliases: string[];
+    allowed_flags: string[];
+    examples: string[];
+    enabled: boolean;
+  };
+  help: {
+    short: string;
+    detailed: string;
+  };
+}
 
 export function App() {
   const [mode, setMode] = useState<LauncherMode>("shell");
@@ -65,14 +127,15 @@ export function App() {
   const [historyIdx, setHistoryIdx] = useState<number>(-1);
   const [chatHistory, setChatHistory] = useState<ChatTurn[]>([]);
   const [llmPhase, setLlmPhase] = useState<LlmPhase>("idle");
-  const [plugins, setPlugins] = useState<PluginInfo[]>([]);
-  const [showPluginDrawer, setShowPluginDrawer] = useState(false);
+  const [modyuls, setModyuls] = useState<ModyulInfo[]>([]);
+  const [showModyulDrawer, setShowModyulDrawer] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [modyulFilter, setModyulFilter] = useState<"all" | "user" | "built_in">("all");
   const [logs, setLogs] = useState<LogEntry[]>([
     {
       id: "welcome-1",
       kind: "system",
-      text: "Type **help** or **plugins** (try `calc 2+2*5`, `convert 100 c f`, `ls`), switch modes with **Alt+C** / **Ctrl+M**, **Alt+X** to toggle globally, or **Esc** to hide.",
+      text: "Type **help** or **modyuls** (try `calc 2+2*5`, `convert 100 c f`, `ls`), switch modes with **Alt+C** / **Ctrl+M**, **Alt+X** to toggle globally, or **Esc** to hide.",
     },
   ]);
 
@@ -93,28 +156,64 @@ export function App() {
     });
   };
 
-  const refreshPlugins = async () => {
+const refreshModyuls = async () => {
+    const merged: ModyulInfo[] = [];
+
+    // 1. Built-in Rust plugins
     try {
-      const list = await invoke<PluginInfo[]>("list_plugins");
-      setPlugins(list);
+      const builtIns = await invoke<ModyulInfo[]>("list_plugins");
+      merged.push(...builtIns);
     } catch (err) {
       setLogs((prev) => [
         ...prev,
-        { id: crypto.randomUUID(), kind: "stderr", text: `Plugin list error: ${String(err)}` },
+        { id: crypto.randomUUID(), kind: "stderr", text: `Built-in list error: ${String(err)}` },
       ]);
     }
+
+    // 2. Node.js user modyuls (via JsHostBridge)
+    try {
+      const jsList = await invoke<JsModyulRaw[]>("list_modyuls");
+      for (const m of jsList) {
+        merged.push({
+          id: m.id,
+          name: m.help?.short || m.id,
+          tier: "user",
+          priority: 200,
+          commands: m.triggers ?? [],
+          enabled: m.enabled ?? true,
+          protected: false,
+        });
+      }
+    } catch (err) {
+      const msg = String(err);
+      if (!msg.includes("state not managed for field `bridge`")) {
+        setLogs((prev) => [
+          ...prev,
+          { id: crypto.randomUUID(), kind: "stderr", text: `Modyul list error: ${msg}` },
+        ]);
+      }
+    }
+
+    setModyuls(merged);
   };
 
-  const handleTogglePlugin = async (pluginId: string, nextEnabled: boolean) => {
+  const handleToggleModyul = async (modyulId: string, nextEnabled: boolean) => {
     try {
-      await invoke("set_plugin_enabled", { pluginId, enabled: nextEnabled });
-      await refreshPlugins();
+      // await invoke("set_plugin_enabled", { pluginId: modyulId, enabled: nextEnabled });
+
+      const isUserModyul = modyuls.some((m) => m.id === modyulId && m.tier === "user");
+      if (isUserModyul) {
+        await invoke("set_modyul_enabled", { modyulId, enabled: nextEnabled });
+      } else {
+        await invoke("set_plugin_enabled", { pluginId: modyulId, enabled: nextEnabled });
+      }
+      await refreshModyuls();
       setLogs((prev) => [
         ...prev,
         {
           id: crypto.randomUUID(),
           kind: "system",
-          text: `Plugin **${pluginId}** ${nextEnabled ? "enabled" : "disabled"}.`,
+          text: `Modyul **${modyulId}** ${nextEnabled ? "enabled" : "disabled"}.`,
         },
       ]);
     } catch (err) {
@@ -125,16 +224,16 @@ export function App() {
     }
   };
 
-  const handleSetAllPlugins = async (enabled: boolean) => {
+  const handleSetAllModyuls = async (enabled: boolean) => {
     try {
       await invoke("set_all_plugins_enabled", { enabled });
-      await refreshPlugins();
+      await refreshModyuls();
       setLogs((prev) => [
         ...prev,
         {
           id: crypto.randomUUID(),
           kind: "system",
-          text: `All non-protected plugins ${enabled ? "enabled" : "disabled"}.`,
+          text: `All non-protected modyuls ${enabled ? "enabled" : "disabled"}.`,
         },
       ]);
     } catch (err) {
@@ -145,13 +244,13 @@ export function App() {
     }
   };
 
-  const handleReloadPlugins = async () => {
+  const handleReloadModyuls = async () => {
     try {
       await invoke("reload_plugins");
-      await refreshPlugins();
+      await refreshModyuls();
       setLogs((prev) => [
         ...prev,
-        { id: crypto.randomUUID(), kind: "system", text: "Plugins **reloaded**." },
+        { id: crypto.randomUUID(), kind: "system", text: "Modyuls **reloaded**." },
       ]);
     } catch (err) {
       setLogs((prev) => [
@@ -197,7 +296,7 @@ export function App() {
 
   useEffect(() => {
     focusPromptInput();
-    void refreshPlugins();
+    void refreshModyuls();
 
     let disposed = false;
     let unlistens: UnlistenFn[] = [];
@@ -299,7 +398,13 @@ export function App() {
         }
       });
 
-      const all = [u1, u2, u3, u4, u5, u6];
+      const u7 = await listen("xct://js-host-ready", () => {
+        if (!disposed) {
+          void refreshModyuls();
+        }
+      });
+
+      const all = [u1, u2, u3, u4, u5, u6, u7];
       if (disposed) {
         all.forEach((fn) => fn());
       } else {
@@ -425,28 +530,28 @@ export function App() {
       await handleOpenDevTools();
       return;
     }
-    if (lower === "plugins") {
-      await refreshPlugins();
-      setShowPluginDrawer((prev) => !prev);
+    if (lower === "modyuls") {
+      await refreshModyuls();
+      setShowModyulDrawer((prev) => !prev);
       return;
     }
-    if (lower === "plugin reload") {
-      await handleReloadPlugins();
+    if (lower === "modyul reload") {
+      await handleReloadModyuls();
       return;
     }
-    if (lower === "plugin enable-all") {
-      await handleSetAllPlugins(true);
+    if (lower === "modyul enable-all") {
+      await handleSetAllModyuls(true);
       return;
     }
-    if (lower === "plugin disable-all") {
-      await handleSetAllPlugins(false);
+    if (lower === "modyul disable-all") {
+      await handleSetAllModyuls(false);
       return;
     }
-    if (lower.startsWith("plugin enable ") || lower.startsWith("plugin disable ")) {
-      const enableFlag = lower.startsWith("plugin enable ");
+    if (lower.startsWith("modyul enable ") || lower.startsWith("modyul disable ")) {
+      const enableFlag = lower.startsWith("modyul enable ");
       const targetId = payloadText.slice(enableFlag ? 14 : 15).trim();
       if (targetId) {
-        await handleTogglePlugin(targetId, enableFlag);
+        await handleToggleModyul(targetId, enableFlag);
       }
       return;
     }
@@ -497,11 +602,18 @@ export function App() {
       ]);
 
       try {
+        const dynamicSystemPrompt = buildDynamicSystemPrompt({
+          mode: effectiveMode,
+          theme,
+          model: DEFAULT_LLM_MODEL,
+          modyuls,
+        });
+
         await invoke("stream_local_llm", {
           requestId: runId,
           endpointUrl: DEFAULT_LLM_ENDPOINT,
           model: DEFAULT_LLM_MODEL,
-          systemPrompt: XCT_SYSTEM_PROMPT,
+          systemPrompt: dynamicSystemPrompt,
           history: chatHistory,
           userPrompt: payloadText,
         });
@@ -579,7 +691,7 @@ export function App() {
         : llmPhase === "streaming"
           ? `${DEFAULT_LLM_MODEL} · streaming`
           : `${DEFAULT_LLM_MODEL} · ${Math.floor(chatHistory.length / 2)} turns`
-      : "plugins · safe";
+      : "regular mode · idle";
 
   const statusCornerClass =
     mode === "ai" && llmPhase === "thinking"
@@ -619,8 +731,8 @@ export function App() {
         </span>
       </div>
 
-      {showPluginDrawer && (
-        <section aria-label="Plugin manager" className="xct-plugin-drawer">
+      {/* {showModyulDrawer && (
+        <section aria-label="Modyul manager" className="xct-modyul-drawer">
           <div
             style={{
               display: "flex",
@@ -630,41 +742,141 @@ export function App() {
               gap: "8px",
             }}
           >
-            <strong>Plugins ({plugins.length})</strong>
-            <div style={{ display: "flex", gap: "6px" }}>
+            <strong>Modyuls ({modyuls.length})</strong>
+            <div style={{ display: "flex", gap: "6px" }}> */}
               {/* <button
                 type="button"
                 className="xct-ctrl-btn"
-                onClick={() => void handleSetAllPlugins(true)}
+                onClick={() => void handleSetAllModyuls(true)}
               >
                 ENABLE ALL
               </button>
               <button
                 type="button"
                 className="xct-ctrl-btn"
-                onClick={() => void handleSetAllPlugins(false)}
+                onClick={() => void handleSetAllModyuls(false)}
               >
                 DISABLE ALL
               </button> */}
-              <button
+              {/* <button
                 type="button"
                 className="xct-ctrl-btn"
-                onClick={() => void handleReloadPlugins()}
+                onClick={() => void handleReloadModyuls()}
               >
                 RELOAD
               </button>
               <button
                 type="button"
                 className="xct-ctrl-btn"
-                onClick={() => void setShowPluginDrawer(false)}
+                onClick={() => void setShowModyulDrawer(false)}
               >
-                CLOSE PLUGIN DRAWER
+                CLOSE MODYUL DRAWER
               </button>
             </div>
-          </div>
+          </div> */}
+          {showModyulDrawer && (
+            <section aria-label="Modyul manager" className="xct-modyul-drawer">
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  marginBottom: "6px",
+                  gap: "8px",
+                  flexWrap: "wrap",
+                }}
+              >
+                <strong>
+                  Modyuls ({modyuls.filter((p) => p.tier === "user").length} user /{" "}
+                  {modyuls.length} total)
+                </strong>
 
-          <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-            {plugins.map((p) => (
+                <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+                  <button
+                    type="button"
+                    className="xct-ctrl-btn"
+                    onClick={() => setModyulFilter("all")}
+                    style={modyulFilter === "all" ? { color: "var(--bar-fg)" } : undefined}
+                  >
+                    ALL
+                  </button>
+                  <button
+                    type="button"
+                    className="xct-ctrl-btn"
+                    onClick={() => setModyulFilter("user")}
+                    style={modyulFilter === "user" ? { color: "var(--bar-fg)" } : undefined}
+                  >
+                    USER
+                  </button>
+                  <button
+                    type="button"
+                    className="xct-ctrl-btn"
+                    onClick={() => setModyulFilter("built_in")}
+                    style={modyulFilter === "built_in" ? { color: "var(--bar-fg)" } : undefined}
+                  >
+                    BUILT-IN
+                  </button>
+                  <button
+                    type="button"
+                    className="xct-ctrl-btn"
+                    onClick={() => void handleReloadModyuls()}
+                  >
+                    RELOAD
+                  </button>
+                  <button
+                    type="button"
+                    className="xct-ctrl-btn"
+                    onClick={() => setShowModyulDrawer(false)}
+                  >
+                    CLOSE MODYUL DRAWER
+                  </button>
+                </div>
+              </div>
+
+              <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                {modyuls
+                  .filter((p) => (modyulFilter === "all" ? true : p.tier === modyulFilter))
+                  .map((p) => (
+                    <div
+                      key={p.id}
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: "8px",
+                        padding: "3px 6px",
+                        opacity: p.enabled ? 1 : 0.65,
+                      }}
+                    >
+                      <span>
+                        <strong>{p.id}</strong>{" "}
+                        <span style={{ color: "var(--bar-muted)" }}>
+                          [{p.tier === "user" ? "USER" : "built-in"}, prio {p.priority}]
+                        </span>{" "}
+                        — {p.name}
+                        {p.commands.length > 0 && (
+                          <span style={{ color: "var(--bar-muted)" }}>
+                            {" "}
+                            ({p.commands.join(", ")})
+                          </span>
+                        )}
+                      </span>
+                      <button
+                        type="button"
+                        className="xct-ctrl-btn"
+                        disabled={p.protected}
+                        onClick={() => void handleToggleModyul(p.id, !p.enabled)}
+                      >
+                        {p.protected ? "LOCKED" : p.enabled ? "ON" : "OFF"}
+                      </button>
+                    </div>
+                  ))}
+              </div>
+            </section>
+          )}
+
+          {/* <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+            {modyuls.map((p) => (
               <div
                 key={p.id}
                 style={{
@@ -681,22 +893,22 @@ export function App() {
                   type="button"
                   className="xct-ctrl-btn"
                   disabled={p.protected}
-                  onClick={() => void handleTogglePlugin(p.id, !p.enabled)}
+                  onClick={() => void handleToggleModyul(p.id, !p.enabled)}
                 >
                   {p.protected ? "LOCKED" : p.enabled ? "ON" : "OFF"}
                 </button>
               </div>
             ))}
           </div>
-        </section>
-      )}
+        </section> */}
+      {/* )} */}
 
       <form className="xct-topbar" onSubmit={handleSubmit}>
         <div className="xct-input-wrap">
           <span className="xct-prompt-prefix" aria-hidden="true">
             <span
               className={`xct-prompt-indicator ${indicatorClass}`}
-              title={mode === "ai" ? `LLM status: ${llmPhase}` : "Plugin mode"}
+              title={mode === "ai" ? `LLM status: ${llmPhase}` : "Modyul mode"}
               aria-hidden="true"
             >
               {mode === "shell" ? "$" : "?"}
@@ -710,7 +922,7 @@ export function App() {
             onKeyDown={handleKeyDown}
             placeholder={
               mode === "shell"
-                ? "Run command (help, plugins, calc, convert, ls, clear)..."
+                ? "Run command (help, modyuls, calc, convert, ls, clear)..."
                 : "Ask local LLM ('clear' wipes output, 'reset' clears memory)..."
             }
             spellCheck={false}
@@ -748,13 +960,13 @@ export function App() {
                 className="xct-dropdown-item"
                 onClick={() => {
                   setMenuOpen(false);
-                  void refreshPlugins();
-                  setShowPluginDrawer((v) => !v);
+                  void refreshModyuls();
+                  setShowModyulDrawer((v) => !v);
                 }}
               >
-                <span>Plugins</span>
+                <span>Modyuls</span>
                 <span className="xct-dropdown-meta">
-                  {showPluginDrawer ? "CLOSE" : `${plugins.length}`}
+                  {showModyulDrawer ? "CLOSE" : `${modyuls.length}`}
                 </span>
               </button>
 
