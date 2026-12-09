@@ -776,16 +776,7 @@ const refreshModyuls = async () => {
           </div> */}
           {showModyulDrawer && (
             <section aria-label="Modyul manager" className="xct-modyul-drawer">
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  marginBottom: "6px",
-                  gap: "8px",
-                  flexWrap: "wrap",
-                }}
-              >
+              <div className="xct-modyul-drawer-header">
                 <strong>
                   Modyuls ({modyuls.filter((p) => p.tier === "user").length} user /{" "}
                   {modyuls.length} total)
@@ -832,8 +823,7 @@ const refreshModyuls = async () => {
                   </button>
                 </div>
               </div>
-
-              <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+              <div style={{ display: "flex", flexDirection: "column", gap: "4px", paddingTop: "6px" }}>
                 {modyuls
                   .filter((p) => (modyulFilter === "all" ? true : p.tier === modyulFilter))
                   .map((p) => (
