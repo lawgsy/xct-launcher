@@ -1,4 +1,5 @@
 import { Modyul } from "../../host/modyul-base.mjs";
+// import { openUrl, openPath, revealItemInDir } from "@tauri-apps/plugin-opener";
 
 export default class NewsModyul extends Modyul {
   id = "xct-news";
@@ -29,6 +30,9 @@ export default class NewsModyul extends Modyul {
       : "https://news.google.com";
 
     ctx.ipc.send("open_url", { url });
+
+    // await openUrl(url);
+    // await revealItemInDir("C:\\path\\to\\file.txt");
     return `Opened ${url} externally.`;
   }
 }

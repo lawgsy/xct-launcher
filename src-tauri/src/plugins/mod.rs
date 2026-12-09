@@ -163,7 +163,12 @@ pub trait LauncherPlugin: Send + Sync {
         let primary = self.commands().first().copied().unwrap_or(self.id());
         InvocationSpec {
             usage: format!("{primary} [args...]"),
-            aliases: self.commands().iter().skip(1).map(|s| (*s).to_string()).collect(),
+            aliases: self
+                .commands()
+                .iter()
+                .skip(1)
+                .map(|s| (*s).to_string())
+                .collect(),
             allowed_flags: Vec::new(),
             examples: vec![primary.to_string()],
         }
@@ -301,8 +306,7 @@ impl PluginRegistry {
     fn save_toggles(&self) -> Result<(), String> {
         let json = serde_json::to_string_pretty(&self.toggles)
             .map_err(|e| format!("Failed serializing plugins.json: {e}"))?;
-        fs::write(&self.toggle_path, json)
-            .map_err(|e| format!("Failed writing plugins.json: {e}"))
+        fs::write(&self.toggle_path, json).map_err(|e| format!("Failed writing plugins.json: {e}"))
     }
 
     pub fn is_enabled(&self, plugin: &dyn LauncherPlugin) -> bool {
@@ -335,7 +339,9 @@ impl PluginRegistry {
         for entry in &mut self.entries {
             if entry.plugin.protected() {
                 entry.enabled = true;
-                self.toggles.enabled.insert(entry.plugin.id().to_string(), true);
+                self.toggles
+                    .enabled
+                    .insert(entry.plugin.id().to_string(), true);
             } else {
                 entry.enabled = enabled;
                 self.toggles
@@ -370,13 +376,23 @@ impl PluginRegistry {
         candidates.extend(self.discover_user_plugins()?);
 
         candidates.sort_by(|a, b| {
-            let a_rank = if a.protected() { i32::MIN } else { a.priority() };
-            let b_rank = if b.protected() { i32::MIN } else { b.priority() };
-            a_rank.cmp(&b_rank).then_with(|| match (a.tier(), b.tier()) {
-                (PluginTier::BuiltIn, PluginTier::User) => std::cmp::Ordering::Less,
-                (PluginTier::User, PluginTier::BuiltIn) => std::cmp::Ordering::Greater,
-                _ => a.id().cmp(b.id()),
-            })
+            let a_rank = if a.protected() {
+                i32::MIN
+            } else {
+                a.priority()
+            };
+            let b_rank = if b.protected() {
+                i32::MIN
+            } else {
+                b.priority()
+            };
+            a_rank
+                .cmp(&b_rank)
+                .then_with(|| match (a.tier(), b.tier()) {
+                    (PluginTier::BuiltIn, PluginTier::User) => std::cmp::Ordering::Less,
+                    (PluginTier::User, PluginTier::BuiltIn) => std::cmp::Ordering::Greater,
+                    _ => a.id().cmp(b.id()),
+                })
         });
 
         let mut seen_ids = HashSet::new();
@@ -475,7 +491,12 @@ impl PluginRegistry {
                 name: e.plugin.name().to_string(),
                 tier: e.plugin.tier(),
                 priority: e.plugin.priority(),
-                commands: e.plugin.commands().iter().map(|s| (*s).to_string()).collect(),
+                commands: e
+                    .plugin
+                    .commands()
+                    .iter()
+                    .map(|s| (*s).to_string())
+                    .collect(),
                 enabled: e.enabled,
                 protected: e.plugin.protected(),
                 invocation: e.plugin.invocation(),
@@ -568,7 +589,12 @@ impl LauncherPlugin for ManifestUserPlugin {
     }
 
     fn invocation(&self) -> InvocationSpec {
-        let primary = self.manifest.commands.first().cloned().unwrap_or_else(|| self.manifest.id.clone());
+        let primary = self
+            .manifest
+            .commands
+            .first()
+            .cloned()
+            .unwrap_or_else(|| self.manifest.id.clone());
         InvocationSpec {
             usage: self
                 .manifest
@@ -614,7 +640,11 @@ impl LauncherPlugin for ManifestUserPlugin {
         ctx.emit_line(
             &call_ctx.run_id,
             "stdout",
-            format!("[{}] {greeting} | args: {}", self.manifest.id, args.join(" ")),
+            format!(
+                "[{}] {greeting} | args: {}",
+                self.manifest.id,
+                args.join(" ")
+            ),
         );
         ctx.emit_done(&call_ctx.run_id, Some(0));
         Ok(())

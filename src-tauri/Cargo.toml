@@ -17,3 +17,4 @@ async-trait = "0.1"
 inventory = "0.3"
 tauri = { version = "2", features = ["devtools", "tray-icon"] }
 tokio = { version = "1", features = ["full"] }
+tauri-plugin-opener = "2"

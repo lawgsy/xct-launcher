@@ -277,6 +277,14 @@ body,
   transition: background-color 120ms ease, color 120ms ease;
 }
 
+.xct-ctrl-btn-embed {
+  background: var(--bar-bg);
+}
+
+.xct-ctrl-btn-embed:hover {
+  background: var(--bar-bg) !important;
+}
+
 .xct-ctrl-btn:hover:not(:disabled) {
   background: var(--bar-hover);
   color: var(--bar-fg);

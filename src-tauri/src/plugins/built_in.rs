@@ -1,6 +1,6 @@
 use crate::plugins::{
-    HelpSpec, InvocationSpec, LauncherPlugin, PluginCallContext, PluginContext,
-    PluginRegistration, PluginTier,
+    HelpSpec, InvocationSpec, LauncherPlugin, PluginCallContext, PluginContext, PluginRegistration,
+    PluginTier,
 };
 use serde_json::{json, Value};
 use std::fs;
@@ -175,7 +175,6 @@ XCT Internal Core
 //     }
 // }
 
-
 /// 3. Calculator plugin.
 pub struct CalculatorPlugin;
 
@@ -246,7 +245,11 @@ Calculator Plugin
     ) -> Result<(), String> {
         let expr = args.join(" ");
         if expr.trim().is_empty() {
-            ctx.emit_line(&call_ctx.run_id, "stderr", format!("Usage: {}", self.invocation().usage));
+            ctx.emit_line(
+                &call_ctx.run_id,
+                "stderr",
+                format!("Usage: {}", self.invocation().usage),
+            );
             ctx.emit_done(&call_ctx.run_id, Some(1));
             return Ok(());
         }
@@ -477,7 +480,10 @@ Unit Converter Plugin
                 ctx.emit_line(
                     &call_ctx.run_id,
                     "stderr",
-                    format!("Unsupported conversion from '{}' to '{}'.", filtered[1], filtered[2]),
+                    format!(
+                        "Unsupported conversion from '{}' to '{}'.",
+                        filtered[1], filtered[2]
+                    ),
                 );
                 ctx.emit_done(&call_ctx.run_id, Some(1));
             }
@@ -552,7 +558,11 @@ Safe Directory Listing (`ls`)
     ) -> Result<(), String> {
         let target_arg = args.first().map(|s| s.as_str()).unwrap_or(".");
         if target_arg.contains("..") {
-            ctx.emit_line(&call_ctx.run_id, "stderr", "Path traversal ('..') is not allowed.");
+            ctx.emit_line(
+                &call_ctx.run_id,
+                "stderr",
+                "Path traversal ('..') is not allowed.",
+            );
             ctx.emit_done(&call_ctx.run_id, Some(1));
             return Ok(());
         }
@@ -569,7 +579,11 @@ Safe Directory Listing (`ls`)
             Ok(entries) => {
                 for entry in entries.flatten().take(200) {
                     let file_name = entry.file_name().to_string_lossy().into_owned();
-                    let kind = if entry.path().is_dir() { "dir " } else { "file" };
+                    let kind = if entry.path().is_dir() {
+                        "dir "
+                    } else {
+                        "file"
+                    };
                     ctx.emit_line(&call_ctx.run_id, "stdout", format!("{kind}  {file_name}"));
                 }
                 ctx.emit_done(&call_ctx.run_id, Some(0));

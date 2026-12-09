@@ -1,4 +1,6 @@
+use crate::plugins::{HelpSpec, InvocationSpec};
 use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
 pub use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -7,9 +9,6 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{ChildStdin, Command};
 use tokio::sync::{oneshot, Mutex, RwLock};
-use crate::plugins::{HelpSpec, InvocationSpec};
-use std::collections::{HashMap, HashSet};
-
 
 fn default_modyul_enabled() -> bool {
     true
@@ -63,7 +62,6 @@ pub struct JsHostBridge {
     next_id: Arc<AtomicU64>,
     disabled_ids: Arc<RwLock<HashSet<String>>>,
 }
-
 
 pub fn find_project_root() -> PathBuf {
     let mut candidates = Vec::new();
@@ -122,7 +120,7 @@ impl JsHostBridge {
     pub async fn spawn(app: AppHandle, modyuls_dir: PathBuf) -> Result<Self, String> {
         let project_root = find_project_root();
         let host_script = resolve_host_script(&app, &project_root);
-        
+
         println!(
             "[js-host] cwd={:?} project_root={:?} host_script={:?} exists={}",
             std::env::current_dir(),
@@ -273,8 +271,8 @@ impl JsHostBridge {
         extra.insert("id".into(), Value::String(id.clone()));
         extra.insert("action".into(), Value::String(action.into()));
 
-        let mut payload =
-            serde_json::to_string(&Value::Object(extra)).map_err(|e| format!("Serialize error: {e}"))?;
+        let mut payload = serde_json::to_string(&Value::Object(extra))
+            .map_err(|e| format!("Serialize error: {e}"))?;
         payload.push('\n');
 
         {
@@ -313,7 +311,9 @@ impl JsHostBridge {
     }
 
     pub async fn list_modyuls(&self) -> Result<Vec<ModyulInfo>, String> {
-        let val = self.send_cmd("list_modyuls", serde_json::Map::new()).await?;
+        let val = self
+            .send_cmd("list_modyuls", serde_json::Map::new())
+            .await?;
         serde_json::from_value(val).map_err(|e| format!("Failed parsing modyul list: {e}"))
     }
 
@@ -344,9 +344,9 @@ impl JsHostBridge {
         let Ok(list) = self.list_modyuls().await else {
             return true;
         };
-        !list.iter().any(|m| {
-            m.triggers.iter().any(|t| t.eq_ignore_ascii_case(trigger)) && !m.enabled
-        })
+        !list
+            .iter()
+            .any(|m| m.triggers.iter().any(|t| t.eq_ignore_ascii_case(trigger)) && !m.enabled)
     }
 
     pub async fn is_modyul_enabled(&self, modyul_id: &str) -> bool {
@@ -402,8 +402,6 @@ pub async fn update_modyul_ctx(
 //     bridge.list_modyuls().await
 // }
 #[tauri::command]
-pub async fn list_modyuls(
-    bridge: State<'_, JsHostBridge>,
-) -> Result<Vec<ModyulInfo>, String> {
+pub async fn list_modyuls(bridge: State<'_, JsHostBridge>) -> Result<Vec<ModyulInfo>, String> {
     bridge.list_modyuls().await
 }

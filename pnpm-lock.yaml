@@ -15,7 +15,7 @@ importers:
         specifier: ^2.4.1
         version: 2.4.1
       '@tauri-apps/plugin-opener':
-        specifier: ^2
+        specifier: ~2.7.3
         version: 2.7.3
       react:
         specifier: ^19.1.0

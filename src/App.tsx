@@ -138,7 +138,7 @@ export function App() {
   const [showModyulDrawer, setShowModyulDrawer] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [modyulFilter, setModyulFilter] = useState<"all" | "user" | "built_in">("all");
-  const [outputView, setOutputView] = useState<OutputView>({ kind: "hidden" });
+  const [outputView, setOutputView] = useState<OutputView>({ kind: "stream" });
   const [logs, setLogs] = useState<LogEntry[]>([
     {
       id: "welcome-1",
@@ -282,13 +282,13 @@ export function App() {
     }
   };
 
-  const handleBackFromEmbed = () => {
-    setOutputView(logs.length > 0 ? { kind: "stream" } : { kind: "hidden" });
-    focusPromptInput();
-  };
+  // const handleBackFromEmbed = () => {
+  //   setOutputView({ kind: "stream" });
+  //   focusPromptInput();
+  // };
 
   const handleCloseEmbed = () => {
-    setOutputView({ kind: "hidden" });
+    setOutputView({ kind: "stream" });
     focusPromptInput();
   };
 
@@ -312,17 +312,6 @@ export function App() {
     document.addEventListener("mousedown", onDocMouseDown);
     return () => document.removeEventListener("mousedown", onDocMouseDown);
   }, [menuOpen]);
-
-  useEffect(() => {
-    const targetHeight =
-      outputView.kind !== "hidden" || showModyulDrawer
-        ? 540
-        : menuOpen
-          ? 240
-          : 46;
-
-    void invoke("set_launcher_height", { height: targetHeight }).catch(() => {});
-  }, [outputView.kind, showModyulDrawer, menuOpen]);
 
   const switchMode = (nextMode?: LauncherMode) => {
     setMenuOpen(false);
@@ -456,7 +445,6 @@ export function App() {
 
       const u6 = await listen("launcher://focus-input", () => {
         if (!disposed) {
-          setOutputView({ kind: "hidden" });
           focusPromptInput();
         }
       });
@@ -565,7 +553,6 @@ export function App() {
         if (next === "shell" || next === "ai") {
           modeRef.current = next;
           setMode(next);
-          setOutputView({ kind: "hidden" });
           focusPromptInput();
         }
       });
@@ -675,7 +662,6 @@ export function App() {
 
     if (payloadText.toLowerCase() === "clear") {
       setLogs([]);
-      setOutputView({ kind: "hidden" });
       return;
     }
 
@@ -872,9 +858,13 @@ export function App() {
       className="xct-shell"
       data-theme={theme}
       onMouseDown={handleWindowMouseDown}
+      style={{ minWidth: 0, maxWidth: "100%", overflow: "hidden" }}
     >
       {outputView.kind !== "hidden" && (
-        <div className="xct-output-wrap" style={{ position: "relative" }}>
+        <div
+          className="xct-output-wrap"
+          style={{ position: "relative", minWidth: 0, maxWidth: "100%" }}
+        >
           {outputView.kind === "stream" && (
             <>
               <main ref={outputRef} className="xct-output" role="log" aria-live="polite">
@@ -919,17 +909,17 @@ export function App() {
                   {outputView.title}
                 </span>
               )}
-              <button
+              {/* <button
                 type="button"
                 className="xct-ctrl-btn"
                 onClick={handleBackFromEmbed}
                 title="Return to console output"
               >
                 BACK
-              </button>
+              </button> */}
               <button
                 type="button"
-                className="xct-ctrl-btn"
+                className="xct-ctrl-btn xct-ctrl-btn-embed"
                 onClick={handleCloseEmbed}
                 title="Close output view"
               >
@@ -1050,8 +1040,12 @@ export function App() {
         </section>
       )}
 
-      <form className="xct-topbar" onSubmit={handleSubmit}>
-        <div className="xct-input-wrap">
+      <form
+        className="xct-topbar"
+        onSubmit={handleSubmit}
+        style={{ minWidth: 0, maxWidth: "100%" }}
+      >
+        <div className="xct-input-wrap" style={{ minWidth: 0, flex: 1 }}>
           <span className="xct-prompt-prefix" aria-hidden="true">
             <span
               className={`xct-prompt-indicator ${indicatorClass}`}
@@ -1064,6 +1058,7 @@ export function App() {
           <input
             ref={inputRef}
             className="xct-input"
+            style={{ minWidth: 0, width: "100%" }}
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={handleKeyDown}

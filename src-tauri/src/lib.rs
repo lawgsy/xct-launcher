@@ -1,4 +1,4 @@
-﻿pub mod js_host;
+pub mod js_host;
 pub mod plugins;
 pub mod state;
 
@@ -24,7 +24,6 @@ fn show_and_focus_main(app: &AppHandle) {
         let _ = win.unminimize();
         let _ = win.show();
         let _ = win.set_focus();
-        let _ = app.emit("launcher://focus-input", ());
     }
 }
 
@@ -37,7 +36,7 @@ fn open_in_mode(app: &AppHandle, target_mode: &str) -> Result<(), String> {
             let _ = app.emit("launcher://hotkey-mode", target_mode);
         } else {
             show_and_focus_main(app);
-            let _ = app.emit("launcher://set-mode", target_mode);
+            let _ = app.emit("launcher://hotkey-mode", target_mode);
         }
     }
     Ok(())
@@ -83,7 +82,6 @@ fn toggle_launcher(app: AppHandle, guard: State<'_, ToggleGuard>) -> Result<(), 
 
 #[tauri::command]
 fn complete_splash(app: AppHandle) -> Result<(), String> {
-    show_and_focus_main(&app);
     if let Some(splash_win) = app.get_webview_window("splash") {
         let _ = splash_win.close();
     }
@@ -112,8 +110,6 @@ async fn open_webview_window(
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "webview_popup".to_string());
 
-    println!("[open_webview_window] start label={win_label} url={url}");
-
     let parsed_url: tauri::Url = url.parse().map_err(|e| {
         let msg = format!("Invalid URL '{url}': {e}");
         eprintln!("[open_webview_window] {msg}");
@@ -140,31 +136,21 @@ async fn open_webview_window(
     app.run_on_main_thread(move || {
         let res = (|| -> Result<(), String> {
             if let Some(existing) = app_for_ui.get_webview_window(&label_for_ui) {
-                println!("[open_webview_window] reusing existing window '{label_for_ui}'");
                 if let Err(e) = existing.navigate(url_for_ui) {
                     eprintln!("[open_webview_window] navigate error: {e}");
                 }
-                if let Err(e) = existing.set_title(&title_for_ui) {
-                    eprintln!("[open_webview_window] set_title error: {e}");
+                if let Some(t) = title_for_ui.into() {
+                    if let Err(e) = existing.set_title(&t) {
+                        eprintln!("[open_webview_window] set_title error: {e}");
+                    }
                 }
-                if let Err(e) = existing.unminimize() {
-                    eprintln!("[open_webview_window] unminimize error: {e}");
-                }
-                if let Err(e) = existing.show() {
-                    eprintln!("[open_webview_window] show error: {e}");
-                }
-                if let Err(e) = existing.set_focus() {
-                    eprintln!("[open_webview_window] set_focus error: {e}");
-                }
-                println!("[open_webview_window] reused window ready");
+                let _ = existing.unminimize();
+                let _ = existing.show();
+                let _ = existing.set_focus();
                 return Ok(());
             }
 
-            println!(
-                "[open_webview_window] building new window '{label_for_ui}' ({w}x{h})..."
-            );
-
-            let built = tauri::WebviewWindowBuilder::new(
+            tauri::WebviewWindowBuilder::new(
                 &app_for_ui,
                 &label_for_ui,
                 tauri::WebviewUrl::External(url_for_ui),
@@ -184,19 +170,9 @@ async fn open_webview_window(
                     payload.url()
                 );
             })
-            .build();
-
-            match built {
-                Ok(_win) => {
-                    println!("[open_webview_window] build succeeded for '{label_for_ui}'");
-                    Ok(())
-                }
-                Err(e) => {
-                    let msg = format!("Failed to open webview window '{label_for_ui}': {e}");
-                    eprintln!("[open_webview_window] {msg}");
-                    Err(msg)
-                }
-            }
+            .build()
+            .map(|_| ())
+            .map_err(|e| format!("Failed to open webview window '{label_for_ui}': {e}"))
         })();
 
         let _ = tx.send(res);
@@ -294,35 +270,6 @@ async fn set_modyul_enabled(
     enabled: bool,
 ) -> Result<(), String> {
     bridge.set_modyul_enabled(&modyul_id, enabled).await
-}
-
-#[tauri::command]
-async fn set_launcher_height(app: AppHandle, height: f64) -> Result<(), String> {
-    let clamped = height.clamp(44.0, 900.0);
-    let (tx, rx) = tokio::sync::oneshot::channel::<Result<(), String>>();
-    let app_for_ui = app.clone();
-
-    app.run_on_main_thread(move || {
-        let res = (|| -> Result<(), String> {
-            let Some(win) = app_for_ui.get_webview_window("main") else {
-                return Ok(());
-            };
-            let current_size = win
-                .outer_size()
-                .map_err(|e| format!("Failed to read window size: {e}"))?;
-            let width = current_size.width as f64;
-            win.set_size(tauri::Size::Logical(tauri::LogicalSize::new(
-                width, clamped,
-            )))
-            .map_err(|e| format!("Failed to resize window: {e}"))?;
-            Ok(())
-        })();
-        let _ = tx.send(res);
-    })
-    .map_err(|e| format!("Failed to schedule resize: {e}"))?;
-
-    rx.await
-        .map_err(|_| "Resize task dropped before completing".to_string())?
 }
 
 #[tauri::command]
@@ -600,6 +547,10 @@ pub fn run() {
                 .build(),
         )
         .setup(move |app| {
+            if let Some(main_win) = app.get_webview_window("main") {
+                let _ = main_win.hide();
+            }
+
             let handle = app.handle().clone();
             let reg_handle = registry_for_setup.clone();
 
