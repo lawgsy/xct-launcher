@@ -313,6 +313,13 @@ const scheduleReload = (filename) => {
         },
       });
       await manager.discoverAndLoad({ runInitialize: true });
+      
+      sendJson({
+        type: "event",
+        modyulId: "xct_host",
+        event: "reloaded",
+        payload: { count: manager.modyuls.size },
+      });
     } catch (err) {
       sendJson({
         type: "event",

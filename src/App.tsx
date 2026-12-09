@@ -120,6 +120,12 @@ interface JsModyulRaw {
   };
 }
 
+interface ModyulEventPayload {
+  modyulId: string;
+  event: string;
+  payload: unknown;
+}
+
 export function App() {
   const [mode, setMode] = useState<LauncherMode>("shell");
   const [theme, setTheme] = useState<"xct-sage" | "xct-dark">("xct-sage");
@@ -405,7 +411,15 @@ const refreshModyuls = async () => {
         }
       });
 
-      const all = [u1, u2, u3, u4, u5, u6, u7];
+      const u8 = await listen<ModyulEventPayload>("xct://modyul-event", (event) => {
+        if (disposed) return;
+        const { event: kind } = event.payload;
+        if (kind === "reloaded" || kind === "state_changed") {
+          void refreshModyuls();
+        }
+      });
+
+      const all = [u1, u2, u3, u4, u5, u6, u7, u8];
       if (disposed) {
         all.forEach((fn) => fn());
       } else {
