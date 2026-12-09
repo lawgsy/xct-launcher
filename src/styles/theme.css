@@ -500,3 +500,115 @@ body,
   color: var(--bar-muted);
   opacity: 0.5;
 }
+
+
+.xct-card {
+  max-width: 780px;
+  margin: auto;
+  padding:10px;
+  /* margin: 12px auto;
+  padding: 14px 16px; */
+  /* background: var(--bar-bg, #1c201d); */
+  /* color: var(--bar-fg, #eef2ec); */
+  color: var(--output-fg, #eef2ec);
+  /* border: 1px solid var(--border, #2e3830); */
+  border-radius: 8px;
+}
+
+.xct-card-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  /* justify-content: space-between; */
+  gap: 8px 12px;
+  padding-bottom: 8px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--border, #2e3830);
+}
+
+.xct-card-title {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 700;
+}
+
+.xct-card-meta {
+  font-size: 0.8rem;
+  color: var(--bar-muted, #9aa79c);
+  /* margin-right:200px; */
+}
+
+.xct-card-body {
+  min-width: 0;
+}
+
+.xct-media-stage {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  padding: 12px;
+  border-radius: 6px;
+  overflow: auto;
+}
+
+.xct-media-stage--light {
+  background: #ffffff;
+  color: #111111;
+}
+
+.xct-comic-img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+
+.xct-card-footer {
+  margin-top: 12px;
+}
+
+.xct-callout {
+  padding: 9px 12px;
+  border-radius: 6px;
+  border-left: 3px solid var(--accent, #c85a17);
+  /* background: var(--bg, #141815); */
+  background: color-mix(in srgb, var(--output-bg) 85%, #FFFFFF);
+}
+
+.xct-callout--warn {
+  border-left-color: #d9a441;
+}
+
+.xct-callout--info {
+  border-left-color: var(--bar-muted, #9aa79c);
+}
+
+.xct-callout-label {
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--accent, #c85a17);
+  margin-bottom: 3px;
+}
+
+.xct-callout-text {
+  margin: 0;
+  font-size: 0.88rem;
+  line-height: 1.45;
+  color: var(--output-fg);
+}
+
+.xct-kv-list {
+  margin: 0;
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 6px 12px;
+}
+
+.xct-kv-key {
+  font-weight: 600;
+  color: var(--bar-muted, #9aa79c);
+}
+
+.xct-kv-val {
+  margin: 0;
+}

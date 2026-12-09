@@ -4,6 +4,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import "./styles/theme.css";
 import { FormattedLine } from "./components/FormattedLine";
+import themeCssRaw from "./styles/theme.css?raw";
 
 type LauncherMode = "shell" | "ai";
 type LogKind = "command" | "stdout" | "stderr" | "system" | "ai";
@@ -124,6 +125,26 @@ interface ModyulEventPayload {
   modyulId: string;
   event: string;
   payload: unknown;
+}
+
+function buildEmbedSrcDoc(fragmentHtml: string, currentTheme: "xct-sage" | "xct-dark") {
+  return `<!doctype html>
+<html lang="en" data-theme="${currentTheme}">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <style>${themeCssRaw}</style>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      min-height: 100%;
+      background: transparent;
+    }
+  </style>
+</head>
+<body>${fragmentHtml}</body>
+</html>`;
 }
 
 export function App() {
@@ -853,6 +874,8 @@ export function App() {
 
   const isEmbedView = outputView.kind === "url" || outputView.kind === "html";
 
+
+  
   return (
     <div
       className="xct-shell"
@@ -928,18 +951,9 @@ export function App() {
             </div>
           )}
 
-          {outputView.kind === "url" && (
-            <iframe
-              src={outputView.url}
-              title={outputView.title || outputView.url}
-              className="xct-embed-frame"
-              style={{ width: "100%", height: "100%", border: 0 }}
-            />
-          )}
-
           {outputView.kind === "html" && (
             <iframe
-              srcDoc={outputView.html}
+              srcDoc={buildEmbedSrcDoc(outputView.html, theme)}
               title={outputView.title || "HTML Output"}
               sandbox="allow-scripts"
               className="xct-embed-frame"
