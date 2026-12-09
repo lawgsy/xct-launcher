@@ -1,5 +1,9 @@
-// use crate::plugins::{LauncherPlugin, PluginCallContext, PluginContext, PluginTier};
-// use std::sync::Arc;
+use std::sync::Arc;
+
+use crate::plugins::{
+    HelpSpec, InvocationSpec, LauncherPlugin, PluginCallContext, PluginContext,
+    PluginRegistration, PluginTier,
+};
 
 pub struct EchoPlugin;
 
