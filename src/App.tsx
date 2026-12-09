@@ -8,6 +8,11 @@ import { FormattedLine } from "./components/FormattedLine";
 type LauncherMode = "shell" | "ai";
 type LogKind = "command" | "stdout" | "stderr" | "system" | "ai";
 type LlmPhase = "idle" | "thinking" | "streaming";
+type OutputView =
+  | { kind: "hidden" }
+  | { kind: "stream" }
+  | { kind: "url"; url: string; title?: string }
+  | { kind: "html"; html: string; title?: string };
 
 interface LogEntry {
   id: string;
@@ -133,6 +138,7 @@ export function App() {
   const [showModyulDrawer, setShowModyulDrawer] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [modyulFilter, setModyulFilter] = useState<"all" | "user" | "built_in">("all");
+  const [outputView, setOutputView] = useState<OutputView>({ kind: "hidden" });
   const [logs, setLogs] = useState<LogEntry[]>([
     {
       id: "welcome-1",
@@ -276,6 +282,16 @@ export function App() {
     }
   };
 
+  const handleBackFromEmbed = () => {
+    setOutputView(logs.length > 0 ? { kind: "stream" } : { kind: "hidden" });
+    focusPromptInput();
+  };
+
+  const handleCloseEmbed = () => {
+    setOutputView({ kind: "hidden" });
+    focusPromptInput();
+  };
+
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
   }, [theme]);
@@ -284,7 +300,7 @@ export function App() {
     if (outputRef.current) {
       outputRef.current.scrollTop = outputRef.current.scrollHeight;
     }
-  }, [logs]);
+  }, [logs, outputView.kind]);
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -296,6 +312,17 @@ export function App() {
     document.addEventListener("mousedown", onDocMouseDown);
     return () => document.removeEventListener("mousedown", onDocMouseDown);
   }, [menuOpen]);
+
+  useEffect(() => {
+    const targetHeight =
+      outputView.kind !== "hidden" || showModyulDrawer
+        ? 540
+        : menuOpen
+          ? 240
+          : 46;
+
+    void invoke("set_launcher_height", { height: targetHeight }).catch(() => {});
+  }, [outputView.kind, showModyulDrawer, menuOpen]);
 
   const switchMode = (nextMode?: LauncherMode) => {
     setMenuOpen(false);
@@ -429,6 +456,7 @@ export function App() {
 
       const u6 = await listen("launcher://focus-input", () => {
         if (!disposed) {
+          setOutputView({ kind: "hidden" });
           focusPromptInput();
         }
       });
@@ -441,9 +469,93 @@ export function App() {
 
       const u8 = await listen<ModyulEventPayload>("xct://modyul-event", (event) => {
         if (disposed) return;
-        const { event: kind } = event.payload;
+        const { modyulId, event: kind, payload } = event.payload;
+
         if (kind === "reloaded" || kind === "state_changed") {
           void refreshModyuls();
+          return;
+        }
+
+        if (modyulId === "xct_host" && kind === "log" && payload && typeof payload === "object") {
+          const p = payload as { level?: string; msg?: string };
+          if (p.level === "error" || p.level === "warn") {
+            setLogs((prev) => [
+              ...prev,
+              {
+                id: crypto.randomUUID(),
+                kind: p.level === "error" ? "stderr" : "system",
+                text: `[modyul-host] ${p.msg ?? ""}`,
+              },
+            ]);
+          }
+          return;
+        }
+
+        if (kind === "view" && payload && typeof payload === "object") {
+          const v = payload as {
+            kind?: string;
+            url?: string;
+            html?: string;
+            title?: string;
+          };
+          if (v.kind === "url" && typeof v.url === "string") {
+            setOutputView({ kind: "url", url: v.url, title: v.title });
+          } else if (v.kind === "html" && typeof v.html === "string") {
+            setOutputView({ kind: "html", html: v.html, title: v.title });
+          }
+          return;
+        }
+
+        if (kind === "open_window" && payload && typeof payload === "object") {
+          const opts = payload as {
+            label?: string;
+            title?: string;
+            url?: string;
+            width?: number;
+            height?: number;
+          };
+          if (typeof opts.url === "string") {
+            setMenuOpen(false);
+            setLogs((prev) => [
+              ...prev,
+              { id: crypto.randomUUID(), kind: "system", text: `Opening window: ${opts.url}` },
+            ]);
+            void invoke("open_webview_window", {
+              label: opts.label ?? null,
+              title: opts.title ?? null,
+              url: opts.url,
+              width: opts.width ?? null,
+              height: opts.height ?? null,
+            }).catch((err) => {
+              setLogs((prev) => [
+                ...prev,
+                {
+                  id: crypto.randomUUID(),
+                  kind: "stderr",
+                  text: `open_webview_window failed: ${String(err)}`,
+                },
+              ]);
+            });
+          }
+          return;
+        }
+
+        if (kind === "open_url" && payload && typeof payload === "object") {
+          const opts = payload as { url?: string };
+          if (typeof opts.url === "string") {
+            setMenuOpen(false);
+            void invoke("hide_launcher");
+            void invoke("open_external_url", { url: opts.url }).catch((err) => {
+              setLogs((prev) => [
+                ...prev,
+                {
+                  id: crypto.randomUUID(),
+                  kind: "stderr",
+                  text: `open_external_url failed: ${String(err)}`,
+                },
+              ]);
+            });
+          }
         }
       });
 
@@ -453,6 +565,7 @@ export function App() {
         if (next === "shell" || next === "ai") {
           modeRef.current = next;
           setMode(next);
+          setOutputView({ kind: "hidden" });
           focusPromptInput();
         }
       });
@@ -562,11 +675,13 @@ export function App() {
 
     if (payloadText.toLowerCase() === "clear") {
       setLogs([]);
+      setOutputView({ kind: "hidden" });
       return;
     }
 
     if (payloadText.toLowerCase() === "reset" || payloadText.toLowerCase() === "/reset") {
       setChatHistory([]);
+      setOutputView({ kind: "stream" });
       setLogs((prev) => [
         ...prev,
         { id: crypto.randomUUID(), kind: "system", text: "Conversation context **reset**." },
@@ -608,6 +723,7 @@ export function App() {
     const runId = crypto.randomUUID();
 
     if (effectiveMode === "shell") {
+      setOutputView({ kind: "stream" });
       setLogs((prev) => [
         ...prev,
         { id: crypto.randomUUID(), kind: "command", text: `$ ${payloadText}` },
@@ -643,6 +759,7 @@ export function App() {
       setActiveRunId(runId);
       setActiveRunKind("ai");
       setLlmPhase("thinking");
+      setOutputView({ kind: "stream" });
 
       setLogs((prev) => [
         ...prev,
@@ -748,36 +865,99 @@ export function App() {
         ? "xct-status-corner--streaming"
         : "";
 
+  const isEmbedView = outputView.kind === "url" || outputView.kind === "html";
+
   return (
     <div
       className="xct-shell"
       data-theme={theme}
       onMouseDown={handleWindowMouseDown}
     >
-      <div className="xct-output-wrap">
-        <main ref={outputRef} className="xct-output" role="log" aria-live="polite">
-          {logs.map((entry) => {
-            const kindClass =
-              entry.kind === "stderr"
-                ? "xct-line--stderr"
-                : entry.kind === "system"
-                  ? "xct-line--system"
-                  : entry.kind === "command"
-                    ? "xct-line--command"
-                    : "";
+      {outputView.kind !== "hidden" && (
+        <div className="xct-output-wrap" style={{ position: "relative" }}>
+          {outputView.kind === "stream" && (
+            <>
+              <main ref={outputRef} className="xct-output" role="log" aria-live="polite">
+                {logs.map((entry) => {
+                  const kindClass =
+                    entry.kind === "stderr"
+                      ? "xct-line--stderr"
+                      : entry.kind === "system"
+                        ? "xct-line--system"
+                        : entry.kind === "command"
+                          ? "xct-line--command"
+                          : "";
 
-            return (
-              <div key={entry.id} className={`xct-line ${kindClass}`}>
-                <FormattedLine text={entry.text} />
-              </div>
-            );
-          })}
-        </main>
+                  return (
+                    <div key={entry.id} className={`xct-line ${kindClass}`}>
+                      <FormattedLine text={entry.text} />
+                    </div>
+                  );
+                })}
+              </main>
 
-        <span className={`xct-status-corner ${statusCornerClass}`}>
-          {statusLabel}
-        </span>
-      </div>
+              <span className={`xct-status-corner ${statusCornerClass}`}>
+                {statusLabel}
+              </span>
+            </>
+          )}
+
+          {isEmbedView && (
+            <div
+              style={{
+                position: "absolute",
+                top: "8px",
+                right: "8px",
+                zIndex: 10,
+                display: "flex",
+                alignItems: "center",
+                gap: "6px",
+              }}
+            >
+              {outputView.title && (
+                <span className="xct-status-corner" style={{ position: "static" }}>
+                  {outputView.title}
+                </span>
+              )}
+              <button
+                type="button"
+                className="xct-ctrl-btn"
+                onClick={handleBackFromEmbed}
+                title="Return to console output"
+              >
+                BACK
+              </button>
+              <button
+                type="button"
+                className="xct-ctrl-btn"
+                onClick={handleCloseEmbed}
+                title="Close output view"
+              >
+                CLOSE
+              </button>
+            </div>
+          )}
+
+          {outputView.kind === "url" && (
+            <iframe
+              src={outputView.url}
+              title={outputView.title || outputView.url}
+              className="xct-embed-frame"
+              style={{ width: "100%", height: "100%", border: 0 }}
+            />
+          )}
+
+          {outputView.kind === "html" && (
+            <iframe
+              srcDoc={outputView.html}
+              title={outputView.title || "HTML Output"}
+              sandbox="allow-scripts"
+              className="xct-embed-frame"
+              style={{ width: "100%", height: "100%", border: 0 }}
+            />
+          )}
+        </div>
+      )}
 
       {showModyulDrawer && (
         <section aria-label="Modyul manager" className="xct-modyul-drawer">

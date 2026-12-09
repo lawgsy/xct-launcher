@@ -100,6 +100,149 @@ fn open_devtools(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
+async fn open_webview_window(
+    app: AppHandle,
+    label: Option<String>,
+    title: Option<String>,
+    url: String,
+    width: Option<f64>,
+    height: Option<f64>,
+) -> Result<(), String> {
+    let win_label = label
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "webview_popup".to_string());
+
+    println!("[open_webview_window] start label={win_label} url={url}");
+
+    let parsed_url: tauri::Url = url.parse().map_err(|e| {
+        let msg = format!("Invalid URL '{url}': {e}");
+        eprintln!("[open_webview_window] {msg}");
+        msg
+    })?;
+
+    let w = width.unwrap_or(980.0);
+    let h = height.unwrap_or(700.0);
+    let win_title = title.unwrap_or_else(|| "XCT Browser".to_string());
+
+    let profile_dir = app
+        .path()
+        .app_local_data_dir()
+        .map_err(|e| format!("Failed to resolve app data dir: {e}"))?
+        .join("webview_profiles")
+        .join(&win_label);
+
+    let (tx, rx) = tokio::sync::oneshot::channel::<Result<(), String>>();
+    let app_for_ui = app.clone();
+    let label_for_ui = win_label.clone();
+    let title_for_ui = win_title.clone();
+    let url_for_ui = parsed_url.clone();
+
+    app.run_on_main_thread(move || {
+        let res = (|| -> Result<(), String> {
+            if let Some(existing) = app_for_ui.get_webview_window(&label_for_ui) {
+                println!("[open_webview_window] reusing existing window '{label_for_ui}'");
+                if let Err(e) = existing.navigate(url_for_ui) {
+                    eprintln!("[open_webview_window] navigate error: {e}");
+                }
+                if let Err(e) = existing.set_title(&title_for_ui) {
+                    eprintln!("[open_webview_window] set_title error: {e}");
+                }
+                if let Err(e) = existing.unminimize() {
+                    eprintln!("[open_webview_window] unminimize error: {e}");
+                }
+                if let Err(e) = existing.show() {
+                    eprintln!("[open_webview_window] show error: {e}");
+                }
+                if let Err(e) = existing.set_focus() {
+                    eprintln!("[open_webview_window] set_focus error: {e}");
+                }
+                println!("[open_webview_window] reused window ready");
+                return Ok(());
+            }
+
+            println!(
+                "[open_webview_window] building new window '{label_for_ui}' ({w}x{h})..."
+            );
+
+            let built = tauri::WebviewWindowBuilder::new(
+                &app_for_ui,
+                &label_for_ui,
+                tauri::WebviewUrl::External(url_for_ui),
+            )
+            .title(title_for_ui)
+            .inner_size(w, h)
+            .min_inner_size(420.0, 300.0)
+            .background_color(tauri::window::Color(27, 31, 28, 255))
+            .data_directory(profile_dir)
+            .decorations(true)
+            .resizable(true)
+            .on_page_load(|window, payload| {
+                println!(
+                    "[webview:{}] event={:?} url={}",
+                    window.label(),
+                    payload.event(),
+                    payload.url()
+                );
+            })
+            .build();
+
+            match built {
+                Ok(_win) => {
+                    println!("[open_webview_window] build succeeded for '{label_for_ui}'");
+                    Ok(())
+                }
+                Err(e) => {
+                    let msg = format!("Failed to open webview window '{label_for_ui}': {e}");
+                    eprintln!("[open_webview_window] {msg}");
+                    Err(msg)
+                }
+            }
+        })();
+
+        let _ = tx.send(res);
+    })
+    .map_err(|e| format!("Failed to schedule UI task: {e}"))?;
+
+    rx.await
+        .map_err(|_| "Window creation task dropped before completing".to_string())?
+}
+
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    let parsed: tauri::Url = url.parse().map_err(|e| format!("Invalid URL: {e}"))?;
+    let scheme = parsed.scheme().to_lowercase();
+    if scheme != "http" && scheme != "https" {
+        return Err(format!("Unsupported URL scheme '{scheme}'."));
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer")
+            .arg(parsed.as_str())
+            .spawn()
+            .map_err(|e| format!("Failed to open URL: {e}"))?;
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(parsed.as_str())
+            .spawn()
+            .map_err(|e| format!("Failed to open URL: {e}"))?;
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(parsed.as_str())
+            .spawn()
+            .map_err(|e| format!("Failed to open URL: {e}"))?;
+    }
+
+    Ok(())
+}
+
+#[tauri::command]
 async fn list_plugins(
     registry: State<'_, SharedPluginRegistry>,
 ) -> Result<Vec<PluginInfo>, String> {
@@ -151,6 +294,35 @@ async fn set_modyul_enabled(
     enabled: bool,
 ) -> Result<(), String> {
     bridge.set_modyul_enabled(&modyul_id, enabled).await
+}
+
+#[tauri::command]
+async fn set_launcher_height(app: AppHandle, height: f64) -> Result<(), String> {
+    let clamped = height.clamp(44.0, 900.0);
+    let (tx, rx) = tokio::sync::oneshot::channel::<Result<(), String>>();
+    let app_for_ui = app.clone();
+
+    app.run_on_main_thread(move || {
+        let res = (|| -> Result<(), String> {
+            let Some(win) = app_for_ui.get_webview_window("main") else {
+                return Ok(());
+            };
+            let current_size = win
+                .outer_size()
+                .map_err(|e| format!("Failed to read window size: {e}"))?;
+            let width = current_size.width as f64;
+            win.set_size(tauri::Size::Logical(tauri::LogicalSize::new(
+                width, clamped,
+            )))
+            .map_err(|e| format!("Failed to resize window: {e}"))?;
+            Ok(())
+        })();
+        let _ = tx.send(res);
+    })
+    .map_err(|e| format!("Failed to schedule resize: {e}"))?;
+
+    rx.await
+        .map_err(|_| "Resize task dropped before completing".to_string())?
 }
 
 #[tauri::command]
@@ -515,6 +687,8 @@ pub fn run() {
             toggle_launcher,
             complete_splash,
             open_devtools,
+            open_webview_window,
+            open_external_url,
             check_health,
             stream_local_llm,
             list_plugins,

@@ -1,84 +1,266 @@
-import fs from "node:fs/promises";
+import fs from "node:fs";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
-import { watch } from "node:fs";
 import readline from "node:readline";
+import { pathToFileURL } from "node:url";
 
-import { normalizeModyul } from "./modyul-base.mjs";
+function sendJson(obj) {
+  process.stdout.write(`${JSON.stringify(obj)}\n`);
+}
 
-const execFileAsync = promisify(execFile);
+function createLogger(modyulId) {
+  return {
+    debug: (msg, meta) =>
+      sendJson({ type: "log", modyulId, level: "debug", msg: String(msg), meta }),
+    info: (msg, meta) =>
+      sendJson({ type: "log", modyulId, level: "info", msg: String(msg), meta }),
+    warn: (msg, meta) =>
+      sendJson({ type: "log", modyulId, level: "warn", msg: String(msg), meta }),
+    error: (msg, meta) =>
+      sendJson({ type: "log", modyulId, level: "error", msg: String(msg), meta }),
+  };
+}
 
-function createModyulContext(modyulId, emitEvent) {
-  let currentCtx = {
-    modyulId,
-    fs: {
-      readText: (filePath) => fs.readFile(filePath, "utf8"),
-      writeText: (filePath, content) => fs.writeFile(filePath, content, "utf8"),
-      appendText: async (filePath, content) => {
-        await fs.mkdir(path.dirname(filePath), { recursive: true });
-        await fs.appendFile(filePath, content, "utf8");
-      },
-      exists: async (filePath) => {
-        try {
-          await fs.access(filePath);
-          return true;
-        } catch {
-          return false;
-        }
-      },
-    },
-    shell: {
-      exec: async (cmd, args = [], options = {}) => {
-        const { stdout, stderr } = await execFileAsync(cmd, args, {
-          ...options,
-          maxBuffer: 10 * 1024 * 1024,
-        });
-        return { stdout, stderr };
-      },
-    },
-    ipc: {
-      send: (eventName, payload) => {
-        emitEvent(modyulId, eventName, payload);
-      },
-      emitOutput: (text, data = null) => {
-        emitEvent(modyulId, "output", { text, data });
-      },
-    },
-    log: {
-      info: (...args) =>
-        emitEvent(modyulId, "log", { level: "info", message: args.join(" ") }),
-      warn: (...args) =>
-        emitEvent(modyulId, "log", { level: "warn", message: args.join(" ") }),
-      error: (...args) =>
-        emitEvent(modyulId, "log", { level: "error", message: args.join(" ") }),
-    },
+function createModyulContext(modyulId, ctxStore) {
+  const logger = createLogger(modyulId);
+  const emitEvent = (event, payload) => {
+    sendJson({ type: "event", modyulId, event, payload });
   };
 
   return {
-    get: () => currentCtx,
-    update: (patch = {}) => {
-      currentCtx = {
-        ...currentCtx,
-        ...patch,
-        fs: { ...currentCtx.fs, ...(patch.fs ?? {}) },
-        shell: { ...currentCtx.shell, ...(patch.shell ?? {}) },
-        ipc: { ...currentCtx.ipc, ...(patch.ipc ?? {}) },
-        log: { ...currentCtx.log, ...(patch.log ?? {}) },
-      };
-      return currentCtx;
+    get xct() {
+      return ctxStore.get();
+    },
+    log: logger,
+    ipc: {
+      send: (event, payload) => {
+        emitEvent(event, payload);
+      },
+      emitOutput: (text, data = null) => {
+        emitEvent("output", { text, data });
+      },
+      emitUrl: (url, title = "") => {
+        emitEvent("view", { kind: "url", url, title });
+      },
+      emitHtml: (html, title = "") => {
+        emitEvent("view", { kind: "html", html, title });
+      },
     },
   };
 }
 
+class ContextStore {
+  constructor(initial = {}) {
+    this.value = {
+      activeWindow: null,
+      selectedText: "",
+      clipboardText: "",
+      timestamp: Date.now(),
+      ...initial,
+    };
+  }
+
+  get() {
+    return { ...this.value };
+  }
+
+  update(patch = {}) {
+    this.value = {
+      ...this.value,
+      ...patch,
+      timestamp: Date.now(),
+    };
+    return this.get();
+  }
+}
+
 export class ModyulManager {
-  constructor(modyulsDir, emitEvent) {
+  constructor(modyulsDir, options = {}) {
     this.modyulsDir = modyulsDir;
-    this.emitEvent = emitEvent;
-    this.modyuls = new Map(); // modyulId -> normalized record + { module, ctxStore }
-    this.triggerIndex = new Map(); // triggerWord -> modyulId
-    this.reloadCounter = 0;
+    this.ctxStore = new ContextStore(options.initialCtx || {});
+    this.modyuls = new Map();
+    this.triggerIndex = new Map();
+    this.watchers = [];
+    this.reloadTimer = null;
+    this.reloading = false;
+    this.pendingReload = false;
+    this.hostLog = createLogger("xct_host");
+  }
+
+  updateContext(patch) {
+    return this.ctxStore.update(patch);
+  }
+
+  getContext() {
+    return this.ctxStore.get();
+  }
+
+  normalizeModyul(rawExport, filePath) {
+    const mod =
+      typeof rawExport === "function"
+        ? new rawExport()
+        : rawExport && typeof rawExport === "object"
+          ? rawExport
+          : null;
+
+    if (!mod || typeof mod !== "object") {
+      throw new Error(`Modyul at ${filePath} must export an object or class`);
+    }
+
+    const id = typeof mod.id === "string" && mod.id.trim() ? mod.id.trim() : null;
+    if (!id) {
+      throw new Error(`Modyul at ${filePath} is missing a valid 'id'`);
+    }
+
+    const triggers = Array.isArray(mod.triggers)
+      ? mod.triggers.map((t) => String(t).trim().toLowerCase()).filter(Boolean)
+      : [];
+
+    const runFn = typeof mod.run === "function" ? mod.run.bind(mod) : null;
+    if (!runFn) {
+      throw new Error(`Modyul '${id}' must implement run(trigger, args, ctx)`);
+    }
+
+    const hooks =
+      mod.hooks && typeof mod.hooks === "object"
+        ? mod.hooks
+        : typeof mod.getHooks === "function"
+          ? mod.getHooks()
+          : {};
+
+    const enabled = typeof mod.enabled === "boolean" ? mod.enabled : true;
+
+    const invocationRaw =
+      mod.invocation && typeof mod.invocation === "object" ? mod.invocation : {};
+    const invocation = {
+      usage:
+        typeof invocationRaw.usage === "string" && invocationRaw.usage.trim()
+          ? invocationRaw.usage.trim()
+          : triggers[0] || id,
+      aliases: Array.isArray(invocationRaw.aliases)
+        ? invocationRaw.aliases.map(String)
+        : [],
+      allowed_flags: Array.isArray(invocationRaw.allowed_flags ?? invocationRaw.allowedFlags)
+        ? (invocationRaw.allowed_flags ?? invocationRaw.allowedFlags).map(String)
+        : [],
+      examples: Array.isArray(invocationRaw.examples)
+        ? invocationRaw.examples.map(String)
+        : [],
+    };
+
+    const helpRaw = mod.help && typeof mod.help === "object" ? mod.help : {};
+    const help = {
+      short:
+        typeof helpRaw.short === "string" && helpRaw.short.trim()
+          ? helpRaw.short.trim()
+          : typeof mod.description === "string" && mod.description.trim()
+            ? mod.description.trim()
+            : id,
+      detailed:
+        typeof helpRaw.detailed === "string" && helpRaw.detailed.trim()
+          ? helpRaw.detailed.trim()
+          : typeof helpRaw.short === "string" && helpRaw.short.trim()
+            ? helpRaw.short.trim()
+            : `Modyul '${id}'`,
+    };
+
+    return {
+      id,
+      name: typeof mod.name === "string" && mod.name.trim() ? mod.name.trim() : id,
+      version: typeof mod.version === "string" ? mod.version : "0.1.0",
+      description: typeof mod.description === "string" ? mod.description : "",
+      enabled,
+      triggers,
+      invocation,
+      help,
+      run: runFn,
+      hooks,
+      module: mod,
+      filePath,
+      ctx: createModyulContext(id, this.ctxStore),
+    };
+  }
+
+  async discoverAndLoad({ runInitialize = false } = {}) {
+    if (this.reloading) {
+      this.pendingReload = true;
+      return;
+    }
+    this.reloading = true;
+
+    try {
+      await this.runLifecycle("wrap_up").catch(() => {});
+
+      this.modyuls.clear();
+      this.triggerIndex.clear();
+
+      if (!fs.existsSync(this.modyulsDir)) {
+        fs.mkdirSync(this.modyulsDir, { recursive: true });
+      }
+
+      const entries = fs.readdirSync(this.modyulsDir, { withFileTypes: true });
+      const candidates = [];
+
+      for (const entry of entries) {
+        if (entry.name.startsWith(".") || entry.name.startsWith("_")) continue;
+        const fullPath = path.join(this.modyulsDir, entry.name);
+        if (entry.isDirectory()) {
+          const indexMjs = path.join(fullPath, "index.mjs");
+          const indexJs = path.join(fullPath, "index.js");
+          if (fs.existsSync(indexMjs)) candidates.push(indexMjs);
+          else if (fs.existsSync(indexJs)) candidates.push(indexJs);
+        } else if (
+          entry.isFile() &&
+          (entry.name.endsWith(".mjs") || entry.name.endsWith(".js"))
+        ) {
+          candidates.push(fullPath);
+        }
+      }
+
+      for (const filePath of candidates) {
+        try {
+          const url = new URL(pathToFileURL(filePath).href);
+          url.searchParams.set("t", `${Date.now()}-${Math.random().toString(36).slice(2)}`);
+          const imported = await import(url.href);
+          const rawExport = imported?.default ?? imported?.modyul ?? imported;
+          const record = this.normalizeModyul(rawExport, filePath);
+
+          if (this.modyuls.has(record.id)) {
+            this.hostLog.warn(`Duplicate modyul id '${record.id}' in ${filePath}; skipping.`);
+            continue;
+          }
+
+          this.modyuls.set(record.id, record);
+
+          if (record.enabled) {
+            for (const word of record.triggers) {
+              if (!this.triggerIndex.has(word)) {
+                this.triggerIndex.set(word, record.id);
+              } else {
+                this.hostLog.warn(
+                  `Trigger '${word}' already claimed by '${this.triggerIndex.get(word)}'; '${record.id}' did not override.`
+                );
+              }
+            }
+          } else {
+            this.hostLog.info(
+              `Loaded disabled modyul "${record.id}" (triggers inactive: [${record.triggers.join(", ")}])`
+            );
+          }
+        } catch (err) {
+          this.hostLog.error(`Failed loading modyul ${filePath}: ${err?.stack || err}`);
+        }
+      }
+
+      if (runInitialize) {
+        await this.runLifecycle("initialize").catch(() => {});
+      }
+    } finally {
+      this.reloading = false;
+      if (this.pendingReload) {
+        this.pendingReload = false;
+        await this.discoverAndLoad({ runInitialize: true });
+      }
+    }
   }
 
   async setModyulEnabled(modyulId, enabled) {
@@ -122,299 +304,196 @@ export class ModyulManager {
     return { id: modyulId, enabled: record.enabled };
   }
 
-  async discoverAndLoad({ runInitialize = false } = {}) {
-    await fs.mkdir(this.modyulsDir, { recursive: true });
-    const entries = await fs.readdir(this.modyulsDir, { withFileTypes: true });
-    this.reloadCounter += 1;
+  startWatching() {
+    this.stopWatching();
+    if (!fs.existsSync(this.modyulsDir)) return;
 
-    this.modyuls.clear();
-    this.triggerIndex.clear();
-
-    for (const entry of entries) {
-      if (!entry.isDirectory()) continue;
-      const modyulId = entry.name;
-      const entryPath = path.join(this.modyulsDir, modyulId, "index.mjs");
-
-      try {
-        await fs.access(entryPath);
-      } catch {
-        this.emitEvent(modyulId, "log", {
-          level: "warn",
-          message: `Skipped ${modyulId}: missing index.mjs`,
+    const scheduleReload = (changedName) => {
+      if (this.reloadTimer) clearTimeout(this.reloadTimer);
+      this.reloadTimer = setTimeout(async () => {
+        this.hostLog.info(`Detected change in modyuls (${changedName || "unknown"}); reloading...`);
+        await this.discoverAndLoad({ runInitialize: true });
+        sendJson({
+          type: "event",
+          modyulId: "xct_host",
+          event: "reloaded",
+          payload: { count: this.modyuls.size },
         });
-        continue;
-      }
+      }, 150);
+    };
 
-      try {
-        const ctxStore = createModyulContext(modyulId, this.emitEvent);
-        const moduleUrl = `${pathToFileURL(entryPath).href}?reload=${this.reloadCounter}`;
-        const imported = await import(moduleUrl);
-        const rawExport = imported.default ?? imported;
-
-        const candidate =
-          typeof rawExport === "function" && !rawExport.prototype?.run
-            ? await rawExport(ctxStore.get())
-            : rawExport;
-
-        const normalized = normalizeModyul(modyulId, candidate);
-        const registeredTriggers = [];
-
-        if (normalized.enabled) {
-          for (const word of normalized.triggers) {
-            if (this.triggerIndex.has(word)) {
-              const owner = this.triggerIndex.get(word);
-              this.emitEvent(modyulId, "log", {
-                level: "warn",
-                message: `Trigger "${word}" already claimed by "${owner}"; ignoring duplicate in "${modyulId}".`,
-              });
-              continue;
-            }
-            this.triggerIndex.set(word, modyulId);
-            registeredTriggers.push(word);
+    try {
+      const rootWatcher = fs.watch(
+        this.modyulsDir,
+        { recursive: true },
+        (_eventType, filename) => {
+          if (filename && (String(filename).endsWith(".mjs") || String(filename).endsWith(".js"))) {
+            scheduleReload(String(filename));
           }
         }
-
-        this.modyuls.set(modyulId, {
-          ...normalized,
-          // Keep declared triggers for help/inspection even when disabled
-          triggers: normalized.enabled ? registeredTriggers : normalized.triggers,
-          module: candidate,
-          ctxStore,
-        });
-
-        this.emitEvent(modyulId, "log", {
-          level: "info",
-          message: normalized.enabled
-            ? `Loaded modyul "${modyulId}" with triggers: [${registeredTriggers.join(", ")}]`
-            : `Loaded disabled modyul "${modyulId}" (triggers inactive: [${normalized.triggers.join(", ")}])`,
-        });
-      } catch (err) {
-        this.emitEvent(modyulId, "log", {
-          level: "error",
-          message: `Failed loading ${modyulId}: ${err instanceof Error ? err.message : String(err)}`,
-        });
-      }
-    }
-
-    if (runInitialize) {
-      await this.runLifecycle("initialize");
+      );
+      this.watchers.push(rootWatcher);
+    } catch (err) {
+      this.hostLog.warn(`fs.watch failed on ${this.modyulsDir}: ${err?.message || err}`);
     }
   }
 
-  updateAllContexts(patch) {
+  stopWatching() {
+    if (this.reloadTimer) {
+      clearTimeout(this.reloadTimer);
+      this.reloadTimer = null;
+    }
+    for (const w of this.watchers) {
+      try {
+        w.close();
+      } catch {
+        // ignore
+      }
+    }
+    this.watchers = [];
+  }
+
+  listModyuls() {
+    return Array.from(this.modyuls.values()).map((m) => ({
+      id: m.id,
+      name: m.name,
+      version: m.version,
+      description: m.description,
+      enabled: m.enabled,
+      triggers: m.triggers,
+      invocation: m.invocation,
+      help: m.help,
+    }));
+  }
+
+  async runLifecycle(hookName, extra = {}) {
+    const currentCtx = { ...this.ctxStore.get(), ...extra };
+    const results = [];
+
     for (const record of this.modyuls.values()) {
-      record.ctxStore.update(patch);
-    }
-  }
-
-  async runLifecycle(hookName) {
-    const validHooks = ["initialize", "wrap_up", "xct_exit"];
-    if (!validHooks.includes(hookName)) {
-      throw new Error(`Unknown lifecycle hook: ${hookName}`);
-    }
-
-    const results = {};
-    for (const [modyulId, record] of this.modyuls.entries()) {
       if (!record.enabled) continue;
-
       const fn = record.hooks?.[hookName] ?? record.module?.[hookName];
-      const ctx = record.ctxStore.get();
       if (typeof fn === "function") {
-        results[modyulId] = await fn.call(record.module, ctx);
+        try {
+          const res = await fn.call(record.module, currentCtx, record.ctx);
+          results.push({ id: record.id, ok: true, result: res ?? null });
+        } catch (err) {
+          record.ctx.log.error(`Lifecycle '${hookName}' failed: ${err?.stack || err}`);
+          results.push({ id: record.id, ok: false, error: String(err) });
+        }
       }
     }
+
     return results;
   }
 
-  async dispatchTrigger(triggerWord, args = []) {
-    const modyulId = this.triggerIndex.get(triggerWord);
-    if (!modyulId) {
-      for (const record of this.modyuls.values()) {
-        if (!record.enabled && record.triggers.includes(triggerWord)) {
-          throw new Error(
-            `Modyul "${record.id}" is disabled; trigger "${triggerWord}" cannot run.`
-          );
-        }
-      }
-      throw new Error(`No modyul registered for trigger word "${triggerWord}"`);
+  async dispatchTrigger(trigger, args = [], ctxPatch = null) {
+    if (ctxPatch && typeof ctxPatch === "object") {
+      this.ctxStore.update(ctxPatch);
     }
 
-    const record = this.modyuls.get(modyulId);
+    const key = String(trigger || "").trim().toLowerCase();
+    const ownerId = this.triggerIndex.get(key);
+    if (!ownerId) {
+      throw new Error(`No enabled modyul registered for trigger '${trigger}'`);
+    }
+
+    const record = this.modyuls.get(ownerId);
     if (!record || !record.enabled) {
-      throw new Error(
-        `Modyul "${modyulId}" is disabled; trigger "${triggerWord}" cannot run.`
-      );
+      throw new Error(`Modyul '${ownerId}' is not active`);
     }
 
-    const ctx = record.ctxStore.get();
-    const runFn = record.hooks?.run ?? record.module?.run;
-
-    if (typeof runFn === "function") {
-      return await runFn.call(record.module, triggerWord, args, ctx);
+    const res = await record.run(key, Array.isArray(args) ? args : [], record.ctx);
+    if (res && typeof res === "object") {
+      if (res.view === "url" && typeof res.url === "string") {
+        record.ctx.ipc.emitUrl(res.url, res.title || "");
+      } else if (res.view === "html" && typeof res.html === "string") {
+        record.ctx.ipc.emitHtml(res.html, res.title || "");
+      }
     }
-    if (
-      record.module?.handlers &&
-      typeof record.module.handlers[triggerWord] === "function"
-    ) {
-      return await record.module.handlers[triggerWord].call(
-        record.module,
-        args,
-        ctx
-      );
-    }
-
-    throw new Error(
-      `Modyul "${modyulId}" has no run() or handlers["${triggerWord}"]`
-    );
+    return res ?? null;
   }
 }
 
-const modyulsDir =
-  process.env.XCT_MODYULS_DIR || path.resolve(process.cwd(), "modyuls");
+async function main() {
+  const args = process.argv.slice(2);
+  const dirIdx = args.indexOf("--modyuls-dir");
+  const envDir = process.env.XCT_MODYULS_DIR;
+  const modyulsDir =
+    dirIdx !== -1 && args[dirIdx + 1]
+      ? path.resolve(args[dirIdx + 1])
+      : envDir && envDir.trim()
+        ? path.resolve(envDir.trim())
+        : path.resolve(process.cwd(), "modyuls");
 
-function sendJson(obj) {
-  process.stdout.write(JSON.stringify(obj) + "\n");
-}
+  const manager = new ModyulManager(modyulsDir);
+  await manager.discoverAndLoad({ runInitialize: true });
+  manager.startWatching();
 
-const manager = new ModyulManager(modyulsDir, (modyulId, event, payload) => {
-  sendJson({ type: "event", modyulId, event, payload });
-});
+  sendJson({ type: "ready", modyulsDir, count: manager.modyuls.size });
 
-await manager.discoverAndLoad();
-sendJson({ type: "ready" });
+  const rl = readline.createInterface({
+    input: process.stdin,
+    crlfDelay: Infinity,
+  });
 
-// WATCH SETUP
-let watchTimer = null;
-let reloading = false;
+  rl.on("line", async (line) => {
+    const trimmed = line.trim();
+    if (!trimmed) return;
 
-const WATCHED_EXTS = new Set([".mjs", ".js", ".json"]);
-
-const shouldTriggerReload = (filename) => {
-  if (!filename) return true;
-  const base = path.basename(filename);
-  if (base.startsWith(".")) return false;
-  const ext = path.extname(base).toLowerCase();
-  return ext === "" || WATCHED_EXTS.has(ext);
-};
-
-const scheduleReload = (filename) => {
-  if (watchTimer) clearTimeout(watchTimer);
-  watchTimer = setTimeout(async () => {
-    if (reloading) return;
-    reloading = true;
+    let msg;
     try {
-      sendJson({
-        type: "event",
-        modyulId: "xct_host",
-        event: "log",
-        payload: {
-          level: "info",
-          message: `Detected change in modyuls (${filename ?? "unknown"}), reloading...`,
-        },
-      });
-      await manager.discoverAndLoad({ runInitialize: true });
-      
-      sendJson({
-        type: "event",
-        modyulId: "xct_host",
-        event: "reloaded",
-        payload: { count: manager.modyuls.size },
-      });
+      msg = JSON.parse(trimmed);
     } catch (err) {
-      sendJson({
-        type: "event",
-        modyulId: "xct_host",
-        event: "log",
-        payload: {
-          level: "error",
-          message: `Auto-reload failed: ${err instanceof Error ? err.message : String(err)}`,
-        },
-      });
-    } finally {
-      reloading = false;
+      sendJson({ type: "error", id: null, error: `Invalid JSON: ${err.message}` });
+      return;
     }
-  }, 150);
-};
 
-try {
-  watch(modyulsDir, { recursive: true }, (_eventType, filename) => {
-    if (reloading) return;
-    if (!shouldTriggerReload(filename)) return;
-    scheduleReload(filename);
+    const id = msg.id ?? null;
+    try {
+      let result = null;
+      if (msg.action === "ping") {
+        result = { pong: true, time: Date.now() };
+      } else if (msg.action === "list" || msg.action === "list_modyuls") {
+        result = manager.listModyuls();
+      } else if (msg.action === "reload") {
+        await manager.discoverAndLoad({ runInitialize: true });
+        result = manager.listModyuls();
+        sendJson({
+          type: "event",
+          modyulId: "xct_host",
+          event: "reloaded",
+          payload: { count: manager.modyuls.size },
+        });
+      } else if (msg.action === "set_modyul_enabled") {
+        result = await manager.setModyulEnabled(msg.modyulId, msg.enabled);
+      } else if (msg.action === "update_ctx") {
+        result = manager.updateContext(msg.ctx || {});
+      } else if (msg.action === "get_ctx") {
+        result = manager.getContext();
+      } else if (msg.action === "lifecycle") {
+        result = await manager.runLifecycle(msg.hook, msg.ctx || null);
+      } else if (msg.action === "trigger") {
+        result = await manager.dispatchTrigger(msg.trigger, msg.args || [], msg.ctx || null);
+      } else {
+        throw new Error(`Unknown action '${msg.action}'`);
+      }
+
+      sendJson({ type: "response", id, ok: true, result });
+    } catch (err) {
+      sendJson({ type: "response", id, ok: false, error: err?.message || String(err) });
+    }
   });
-} catch (err) {
-  sendJson({
-    type: "event",
-    modyulId: "xct_host",
-    event: "log",
-    payload: {
-      level: "warn",
-      message: `Directory watch unavailable: ${err instanceof Error ? err.message : String(err)}`,
-    },
+
+  rl.on("close", async () => {
+    manager.stopWatching();
+    await manager.runLifecycle("wrap_up").catch(() => {});
+    await manager.runLifecycle("xct_exit").catch(() => {});
+    process.exit(0);
   });
 }
 
-// END WATCH SETUP
-
-const rl = readline.createInterface({
-  input: process.stdin,
-  crlfDelay: Infinity,
-});
-
-rl.on("line", async (line) => {
-  const trimmed = line.trim();
-  if (!trimmed) return;
-
-  let msg;
-  try {
-    msg = JSON.parse(trimmed);
-  } catch (err) {
-    sendJson({ type: "error", error: `Invalid JSON on stdin: ${err.message}` });
-    return;
-  }
-
-  if (msg.type !== "cmd") return;
-
-  try {
-    let result;
-    if (msg.action === "lifecycle") {
-      result = await manager.runLifecycle(msg.hook);
-    } else if (msg.action === "trigger") {
-      result = await manager.dispatchTrigger(msg.trigger, msg.args ?? []);
-    } else if (msg.action === "update_ctx") {
-      manager.updateAllContexts(msg.patch ?? {});
-      result = { updated: true };
-    } else if (msg.action === "reload") {
-      await manager.runLifecycle("wrap_up");
-      await manager.discoverAndLoad({ runInitialize: true });
-      result = { reloaded: true, count: manager.modyuls.size };
-    } else if (msg.action === "list_modyuls") {
-      result = Array.from(manager.modyuls.values()).map((rec) => ({
-        id: rec.id,
-        name: rec.name ?? rec.module?.name ?? rec.id,
-        author: rec.author ?? rec.module?.author ?? "",
-        description: rec.description ?? rec.module?.description ?? "",
-        version: rec.version ?? rec.module?.version ?? "0.1.0",
-        license: rec.license ?? rec.module?.license ?? "",
-        repository: rec.repository ?? rec.module?.repository ?? "",
-        enabled: rec.enabled,
-        triggers: rec.triggers,
-        invocation: rec.invocation,
-        help: rec.help,
-      }));
-    } else if (msg.action === "set_modyul_enabled") {
-      result = await manager.setModyulEnabled(msg.modyulId, msg.enabled);
-    } else {
-      throw new Error(`Unknown action: ${msg.action}`);
-    }
-
-    sendJson({ type: "response", id: msg.id, ok: true, result });
-  } catch (err) {
-    sendJson({
-      type: "response",
-      id: msg.id,
-      ok: false,
-      error: err instanceof Error ? err.message : String(err),
-    });
-  }
+main().catch((err) => {
+  sendJson({ type: "fatal", error: err?.stack || String(err) });
+  process.exit(1);
 });

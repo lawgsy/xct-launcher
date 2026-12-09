@@ -44,6 +44,14 @@ enum NodeMessage {
         event: String,
         payload: Value,
     },
+    #[serde(rename = "log")]
+    Log {
+        #[serde(rename = "modyulId")]
+        modyul_id: String,
+        level: String,
+        msg: String,
+        meta: Option<Value>,
+    },
     #[serde(rename = "error")]
     Error { error: String },
 }
@@ -201,6 +209,26 @@ impl JsHostBridge {
                             json!({
                                 "modyulId": modyul_id,
                                 "event": event,
+                                "payload": payload,
+                            }),
+                        );
+                    }
+                    Ok(NodeMessage::Log {
+                        modyul_id,
+                        level,
+                        msg,
+                        meta,
+                    }) => {
+                        let payload = json!({
+                            "level": level,
+                            "msg": msg,
+                            "meta": meta,
+                        });
+                        let _ = app_reader.emit(
+                            "xct://modyul-event",
+                            json!({
+                                "modyulId": modyul_id,
+                                "event": "log",
                                 "payload": payload,
                             }),
                         );
