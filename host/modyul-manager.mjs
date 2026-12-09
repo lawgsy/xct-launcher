@@ -6,6 +6,8 @@ import { promisify } from "node:util";
 import { watch } from "node:fs";
 import readline from "node:readline";
 
+import { normalizeModyul } from "./modyul-base.mjs";
+
 const execFileAsync = promisify(execFile);
 
 function createModyulContext(modyulId, emitEvent) {
@@ -74,9 +76,50 @@ export class ModyulManager {
   constructor(modyulsDir, emitEvent) {
     this.modyulsDir = modyulsDir;
     this.emitEvent = emitEvent;
-    this.modyuls = new Map(); // modyulId -> { id, module, ctxStore, triggers }
+    this.modyuls = new Map(); // modyulId -> normalized record + { module, ctxStore }
     this.triggerIndex = new Map(); // triggerWord -> modyulId
     this.reloadCounter = 0;
+  }
+
+  async setModyulEnabled(modyulId, enabled) {
+    const record = this.modyuls.get(modyulId);
+    if (!record) {
+      throw new Error(`Unknown modyul "${modyulId}"`);
+    }
+
+    const nextEnabled = Boolean(enabled);
+    if (record.enabled === nextEnabled) {
+      return { id: modyulId, enabled: record.enabled };
+    }
+
+    record.enabled = nextEnabled;
+    if (record.module && typeof record.module === "object") {
+      record.module.enabled = nextEnabled;
+    }
+
+    if (nextEnabled) {
+      for (const word of record.triggers) {
+        if (!this.triggerIndex.has(word)) {
+          this.triggerIndex.set(word, modyulId);
+        }
+      }
+      const initFn = record.hooks?.initialize ?? record.module?.initialize;
+      if (typeof initFn === "function") {
+        await initFn.call(record.module, record.ctxStore.get());
+      }
+    } else {
+      for (const [word, ownerId] of this.triggerIndex.entries()) {
+        if (ownerId === modyulId) {
+          this.triggerIndex.delete(word);
+        }
+      }
+      const wrapUpFn = record.hooks?.wrap_up ?? record.module?.wrap_up;
+      if (typeof wrapUpFn === "function") {
+        await wrapUpFn.call(record.module, record.ctxStore.get());
+      }
+    }
+
+    return { id: modyulId, enabled: record.enabled };
   }
 
   async discoverAndLoad({ runInitialize = false } = {}) {
@@ -106,44 +149,44 @@ export class ModyulManager {
         const ctxStore = createModyulContext(modyulId, this.emitEvent);
         const moduleUrl = `${pathToFileURL(entryPath).href}?reload=${this.reloadCounter}`;
         const imported = await import(moduleUrl);
-        const modyul =
-          typeof imported.default === "function"
-            ? await imported.default(ctxStore.get())
-            : imported.default ?? imported;
+        const rawExport = imported.default ?? imported;
 
-        const triggers = Array.isArray(modyul.triggers)
-          ? modyul.triggers.map((t) => String(t).trim()).filter(Boolean)
-          : [];
+        const candidate =
+          typeof rawExport === "function" && !rawExport.prototype?.run
+            ? await rawExport(ctxStore.get())
+            : rawExport;
 
+        const normalized = normalizeModyul(modyulId, candidate);
         const registeredTriggers = [];
-        for (const word of triggers) {
-          if (this.triggerIndex.has(word)) {
-            const owner = this.triggerIndex.get(word);
-            this.emitEvent(modyulId, "log", {
-              level: "warn",
-              message: `Trigger "${word}" already claimed by "${owner}"; ignoring duplicate in "${modyulId}".`,
-            });
-            continue;
+
+        if (normalized.enabled) {
+          for (const word of normalized.triggers) {
+            if (this.triggerIndex.has(word)) {
+              const owner = this.triggerIndex.get(word);
+              this.emitEvent(modyulId, "log", {
+                level: "warn",
+                message: `Trigger "${word}" already claimed by "${owner}"; ignoring duplicate in "${modyulId}".`,
+              });
+              continue;
+            }
+            this.triggerIndex.set(word, modyulId);
+            registeredTriggers.push(word);
           }
-          this.triggerIndex.set(word, modyulId);
-          registeredTriggers.push(word);
         }
 
-        const invocation = normalizeInvocation(modyulId, registeredTriggers, modyul.invocation);
-        const help = normalizeHelp(modyulId, invocation, modyul.help);
-
         this.modyuls.set(modyulId, {
-          id: modyulId,
-          module: modyul,
+          ...normalized,
+          // Keep declared triggers for help/inspection even when disabled
+          triggers: normalized.enabled ? registeredTriggers : normalized.triggers,
+          module: candidate,
           ctxStore,
-          triggers: registeredTriggers,
-          invocation,
-          help,
         });
 
         this.emitEvent(modyulId, "log", {
           level: "info",
-          message: `Loaded modyul "${modyulId}" with triggers: [${registeredTriggers.join(", ")}]`,
+          message: normalized.enabled
+            ? `Loaded modyul "${modyulId}" with triggers: [${registeredTriggers.join(", ")}]`
+            : `Loaded disabled modyul "${modyulId}" (triggers inactive: [${normalized.triggers.join(", ")}])`,
         });
       } catch (err) {
         this.emitEvent(modyulId, "log", {
@@ -151,20 +194,6 @@ export class ModyulManager {
           message: `Failed loading ${modyulId}: ${err instanceof Error ? err.message : String(err)}`,
         });
       }
-
-      // this.modyuls.set(modyulId, {
-      //   id: modyulId,
-      //   module: modyul,
-      //   ctxStore,
-      //   triggers: registeredTriggers,
-      //   invocation,
-      //   help,
-      // });
-
-      // this.emitEvent(modyulId, "log", {
-      //   level: "info",
-      //   message: `Loaded modyul "${modyulId}" with triggers: [${registeredTriggers.join(", ")}]`,
-      // });
     }
 
     if (runInitialize) {
@@ -186,7 +215,9 @@ export class ModyulManager {
 
     const results = {};
     for (const [modyulId, record] of this.modyuls.entries()) {
-      const fn = record.module?.[hookName];
+      if (!record.enabled) continue;
+
+      const fn = record.hooks?.[hookName] ?? record.module?.[hookName];
       const ctx = record.ctxStore.get();
       if (typeof fn === "function") {
         results[modyulId] = await fn.call(record.module, ctx);
@@ -198,17 +229,31 @@ export class ModyulManager {
   async dispatchTrigger(triggerWord, args = []) {
     const modyulId = this.triggerIndex.get(triggerWord);
     if (!modyulId) {
+      for (const record of this.modyuls.values()) {
+        if (!record.enabled && record.triggers.includes(triggerWord)) {
+          throw new Error(
+            `Modyul "${record.id}" is disabled; trigger "${triggerWord}" cannot run.`
+          );
+        }
+      }
       throw new Error(`No modyul registered for trigger word "${triggerWord}"`);
     }
 
     const record = this.modyuls.get(modyulId);
-    const ctx = record.ctxStore.get();
+    if (!record || !record.enabled) {
+      throw new Error(
+        `Modyul "${modyulId}" is disabled; trigger "${triggerWord}" cannot run.`
+      );
+    }
 
-    if (typeof record.module.run === "function") {
-      return await record.module.run.call(record.module, triggerWord, args, ctx);
+    const ctx = record.ctxStore.get();
+    const runFn = record.hooks?.run ?? record.module?.run;
+
+    if (typeof runFn === "function") {
+      return await runFn.call(record.module, triggerWord, args, ctx);
     }
     if (
-      record.module.handlers &&
+      record.module?.handlers &&
       typeof record.module.handlers[triggerWord] === "function"
     ) {
       return await record.module.handlers[triggerWord].call(
@@ -245,22 +290,19 @@ let reloading = false;
 const WATCHED_EXTS = new Set([".mjs", ".js", ".json"]);
 
 const shouldTriggerReload = (filename) => {
-  if (!filename) return true; // directory create/delete on some platforms
+  if (!filename) return true;
   const base = path.basename(filename);
-  if (base.startsWith(".")) return false; // ignore temp/hidden editor swap files
+  if (base.startsWith(".")) return false;
   const ext = path.extname(base).toLowerCase();
   return ext === "" || WATCHED_EXTS.has(ext);
 };
-
 
 const scheduleReload = (filename) => {
   if (watchTimer) clearTimeout(watchTimer);
   watchTimer = setTimeout(async () => {
     if (reloading) return;
     reloading = true;
-    // console.log(`Detected change in modyuls (${filename ?? "unknown"}), reloading...`);
     try {
-      // TODO: only reload the affected modyul(s) instead of all of them
       sendJson({
         type: "event",
         modyulId: "xct_host",
@@ -336,16 +378,25 @@ rl.on("line", async (line) => {
       manager.updateAllContexts(msg.patch ?? {});
       result = { updated: true };
     } else if (msg.action === "reload") {
-      await manager.runLifecycle("wrap_up"); // unload module
+      await manager.runLifecycle("wrap_up");
       await manager.discoverAndLoad({ runInitialize: true });
       result = { reloaded: true, count: manager.modyuls.size };
     } else if (msg.action === "list_modyuls") {
       result = Array.from(manager.modyuls.values()).map((rec) => ({
         id: rec.id,
+        name: rec.name ?? rec.module?.name ?? rec.id,
+        author: rec.author ?? rec.module?.author ?? "",
+        description: rec.description ?? rec.module?.description ?? "",
+        version: rec.version ?? rec.module?.version ?? "0.1.0",
+        license: rec.license ?? rec.module?.license ?? "",
+        repository: rec.repository ?? rec.module?.repository ?? "",
+        enabled: rec.enabled,
         triggers: rec.triggers,
         invocation: rec.invocation,
         help: rec.help,
       }));
+    } else if (msg.action === "set_modyul_enabled") {
+      result = await manager.setModyulEnabled(msg.modyulId, msg.enabled);
     } else {
       throw new Error(`Unknown action: ${msg.action}`);
     }
@@ -360,49 +411,3 @@ rl.on("line", async (line) => {
     });
   }
 });
-
-function normalizeInvocation(modyulId, triggers, raw) {
-  const primary = triggers[0] ?? modyulId;
-  const spec = raw && typeof raw === "object" ? raw : {};
-
-  const aliases = Array.isArray(spec.aliases)
-    ? spec.aliases.map(String)
-    : Array.isArray(spec.alias)
-      ? spec.alias.map(String)
-      : triggers.slice(1);
-
-  const allowedFlags = Array.isArray(spec.allowed_flags)
-    ? spec.allowed_flags.map(String)
-    : Array.isArray(spec.allowedFlags)
-      ? spec.allowedFlags.map(String)
-      : [];
-
-  const examples =
-    Array.isArray(spec.examples) && spec.examples.length > 0
-      ? spec.examples.map(String)
-      : [primary];
-
-  return {
-    usage:
-      typeof spec.usage === "string" && spec.usage.trim()
-        ? spec.usage.trim()
-        : `${primary} [args...]`,
-    aliases,
-    allowed_flags: allowedFlags,
-    examples,
-  };
-}
-
-function normalizeHelp(modyulId, invocation, rawHelp) {
-  const h = rawHelp && typeof rawHelp === "object" ? rawHelp : {};
-  return {
-    short:
-      typeof h.short === "string" && h.short.trim()
-        ? h.short.trim()
-        : `${modyulId} modyul`,
-    detailed:
-      typeof h.detailed === "string" && h.detailed.trim()
-        ? h.detailed.trim()
-        : `${modyulId} modyul\nUsage: ${invocation.usage}`,
-  };
-}

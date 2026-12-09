@@ -178,8 +178,7 @@ async fn set_modyul_enabled(
     modyul_id: String,
     enabled: bool,
 ) -> Result<(), String> {
-    bridge.set_modyul_enabled(&modyul_id, enabled).await;
-    Ok(())
+    bridge.set_modyul_enabled(&modyul_id, enabled).await
 }
 
 #[tauri::command]
@@ -342,6 +341,7 @@ async fn run_plugin_command(
                     let bridge = bridge.inner().clone();
                     if let Ok(modyuls) = bridge.list_modyuls().await {
                         for m in modyuls {
+                            let status = if m.enabled { "on" } else { "off" };
                             let triggers = if m.triggers.is_empty() {
                                 "-".to_string()
                             } else {
@@ -353,7 +353,7 @@ async fn run_plugin_command(
                                     run_id: run_id.clone(),
                                     stream: "stdout".into(),
                                     line: format!(
-                                        "[modyul:{}] ({triggers}) — {}",
+                                        "[{status}] [modyul:{}] ({triggers}) — {}",
                                         m.id, m.invocation.usage
                                     ),
                                 },
@@ -361,6 +361,29 @@ async fn run_plugin_command(
                         }
                     }
                 }
+                // if let Some(bridge) = app.try_state::<JsHostBridge>() {
+                //     let bridge = bridge.inner().clone();
+                //     if let Ok(modyuls) = bridge.list_modyuls().await {
+                //         for m in modyuls {
+                //             let triggers = if m.triggers.is_empty() {
+                //                 "-".to_string()
+                //             } else {
+                //                 m.triggers.join(", ")
+                //             };
+                //             let _ = app.emit(
+                //                 "shell://chunk",
+                //                 crate::plugins::PluginOutputChunk {
+                //                     run_id: run_id.clone(),
+                //                     stream: "stdout".into(),
+                //                     line: format!(
+                //                         "[modyul:{}] ({triggers}) — {}",
+                //                         m.id, m.invocation.usage
+                //                     ),
+                //                 },
+                //             );
+                //         }
+                //     }
+                // }
             }
 
             let _ = app.emit(

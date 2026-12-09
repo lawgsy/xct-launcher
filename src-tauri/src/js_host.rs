@@ -10,6 +10,11 @@ use tokio::sync::{oneshot, Mutex, RwLock};
 use crate::plugins::{HelpSpec, InvocationSpec};
 use std::collections::{HashMap, HashSet};
 
+
+fn default_modyul_enabled() -> bool {
+    true
+}
+
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct ModyulInfo {
     pub id: String,
@@ -18,9 +23,6 @@ pub struct ModyulInfo {
     pub help: HelpSpec,
     #[serde(default = "default_modyul_enabled")]
     pub enabled: bool,
-}
-fn default_modyul_enabled() -> bool {
-    true
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -287,35 +289,58 @@ impl JsHostBridge {
         serde_json::from_value(val).map_err(|e| format!("Failed parsing modyul list: {e}"))
     }
 
-    pub async fn set_modyul_enabled(&self, modyul_id: &str, enabled: bool) {
+    // pub async fn set_modyul_enabled(&self, modyul_id: &str, enabled: bool) {
+    //     let mut guard = self.disabled_ids.write().await;
+    //     if enabled {
+    //         guard.remove(modyul_id);
+    //     } else {
+    //         guard.insert(modyul_id.to_string());
+    //     }
+    // }
+    pub async fn set_modyul_enabled(&self, modyul_id: &str, enabled: bool) -> Result<(), String> {
+        let mut map = serde_json::Map::new();
+        map.insert("modyulId".into(), Value::String(modyul_id.to_string()));
+        map.insert("enabled".into(), Value::Bool(enabled));
+        self.send_cmd("set_modyul_enabled", map).await?;
+
         let mut guard = self.disabled_ids.write().await;
         if enabled {
             guard.remove(modyul_id);
         } else {
             guard.insert(modyul_id.to_string());
         }
-    }
-
-    pub async fn is_modyul_enabled(&self, modyul_id: &str) -> bool {
-        !self.disabled_ids.read().await.contains(modyul_id)
+        Ok(())
     }
 
     pub async fn is_trigger_enabled(&self, trigger: &str) -> bool {
         let Ok(list) = self.list_modyuls().await else {
             return true;
         };
-        let disabled = self.disabled_ids.read().await;
         !list.iter().any(|m| {
-            m.triggers.iter().any(|t| t.eq_ignore_ascii_case(trigger))
-                && disabled.contains(&m.id)
+            m.triggers.iter().any(|t| t.eq_ignore_ascii_case(trigger)) && !m.enabled
         })
     }
+
+    pub async fn is_modyul_enabled(&self, modyul_id: &str) -> bool {
+        !self.disabled_ids.read().await.contains(modyul_id)
+    }
+
+    // pub async fn is_trigger_enabled(&self, trigger: &str) -> bool {
+    //     let Ok(list) = self.list_modyuls().await else {
+    //         return true;
+    //     };
+    //     let disabled = self.disabled_ids.read().await;
+    //     !list.iter().any(|m| {
+    //         m.triggers.iter().any(|t| t.eq_ignore_ascii_case(trigger))
+    //             && (!m.enabled || disabled.contains(&m.id))
+    //     })
+    // }
 
     pub async fn list_modyuls_with_state(&self) -> Result<Vec<ModyulInfo>, String> {
         let mut list = self.list_modyuls().await?;
         let disabled = self.disabled_ids.read().await;
         for m in &mut list {
-            m.enabled = !disabled.contains(&m.id);
+            m.enabled = m.enabled && !disabled.contains(&m.id);
         }
         Ok(list)
     }
@@ -352,5 +377,5 @@ pub async fn update_modyul_ctx(
 pub async fn list_modyuls(
     bridge: State<'_, JsHostBridge>,
 ) -> Result<Vec<ModyulInfo>, String> {
-    bridge.list_modyuls_with_state().await
+    bridge.list_modyuls().await
 }

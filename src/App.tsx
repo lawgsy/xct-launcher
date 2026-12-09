@@ -51,6 +51,7 @@ interface ModyulInfo {
   protected: boolean;
 }
 
+
 const DEFAULT_LLM_ENDPOINT = "http://localhost:11434/v1/chat/completions";
 const DEFAULT_LLM_MODEL = "qwen2.5-coder:7b";
 
@@ -105,13 +106,13 @@ function buildDynamicSystemPrompt(params: {
 
 interface JsModyulRaw {
   id: string;
+  enabled: boolean;
   triggers: string[];
   invocation: {
     usage: string;
     aliases: string[];
     allowed_flags: string[];
     examples: string[];
-    enabled: boolean;
   };
   help: {
     short: string;
