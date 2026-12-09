@@ -32,10 +32,11 @@ class EchoModyul extends Modyul {
           "  echo <text> [--loud]   Emit the provided text.\n" +
           "  --loud                 Convert text to uppercase and add emphasis.",},
 
-      async initialize(ctx) {
-        ctx.ipc.send("status", { modyul: "echo", ready: true });
-      },
     });
+  }
+
+  async initialize(ctx) {
+    ctx.ipc.send("status", { modyul: "echo", ready: true });
   }
 
   async run(trigger, args) {
@@ -48,7 +49,7 @@ class EchoModyul extends Modyul {
         }
         return message;
     }
-    }
+  }
 
 //   async wrap_up(ctx) {}
 //   async xct_exit(ctx) {}
