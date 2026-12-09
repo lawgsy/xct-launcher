@@ -15,6 +15,7 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 use tokio::sync::RwLock;
+use tauri_plugin_opener::OpenerExt;
 
 #[derive(Default)]
 pub struct ToggleGuard(Mutex<Option<Instant>>);
@@ -184,38 +185,16 @@ async fn open_webview_window(
 }
 
 #[tauri::command]
-fn open_external_url(url: String) -> Result<(), String> {
+fn open_external_url(app: AppHandle, url: String) -> Result<(), String> {
     let parsed: tauri::Url = url.parse().map_err(|e| format!("Invalid URL: {e}"))?;
     let scheme = parsed.scheme().to_lowercase();
     if scheme != "http" && scheme != "https" {
         return Err(format!("Unsupported URL scheme '{scheme}'."));
     }
 
-    #[cfg(target_os = "windows")]
-    {
-        std::process::Command::new("explorer")
-            .arg(parsed.as_str())
-            .spawn()
-            .map_err(|e| format!("Failed to open URL: {e}"))?;
-    }
-
-    #[cfg(target_os = "macos")]
-    {
-        std::process::Command::new("open")
-            .arg(parsed.as_str())
-            .spawn()
-            .map_err(|e| format!("Failed to open URL: {e}"))?;
-    }
-
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        std::process::Command::new("xdg-open")
-            .arg(parsed.as_str())
-            .spawn()
-            .map_err(|e| format!("Failed to open URL: {e}"))?;
-    }
-
-    Ok(())
+    app.opener()
+        .open_url(parsed.as_str(), None::<&str>)
+        .map_err(|e| format!("Failed to open URL: {e}"))
 }
 
 #[tauri::command]
@@ -530,6 +509,7 @@ pub fn run() {
         .manage(AppState::default())
         .manage(ToggleGuard::default())
         .manage(plugin_registry)
+        .plugin(tauri_plugin_opener::init())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, shortcut, event| {
