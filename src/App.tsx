@@ -51,7 +51,6 @@ interface ModyulInfo {
   protected: boolean;
 }
 
-
 const DEFAULT_LLM_ENDPOINT = "http://localhost:11434/v1/chat/completions";
 const DEFAULT_LLM_MODEL = "qwen2.5-coder:7b";
 
@@ -100,10 +99,6 @@ function buildDynamicSystemPrompt(params: {
   ].join("\n");
 }
 
-// let XCT_SYSTEM_PROMPT =
-//   "You are the built-in assistant inside XCT (eXeCuTe), a keyboard-first launcher built with Tauri v2, Rust, and React/Vite by Rusty. Be concise, direct, and technical. Do not invent facts, user names, or placeholder values like '[Your Name]'. If something is not in the conversation or known context, say so plainly.";
-
-
 interface JsModyulRaw {
   id: string;
   enabled: boolean;
@@ -142,13 +137,14 @@ export function App() {
     {
       id: "welcome-1",
       kind: "system",
-      text: "Type **help** or **modyuls** (try `calc 2+2*5`, `convert 100 c f`, `ls`), switch modes with **Alt+C** / **Ctrl+M**, **Alt+X** to toggle globally, or **Esc** to hide.",
+      text: "Type **help** or **modyuls** (try `calc 2+2*5`, `convert 100 c f`, `ls`), switch modes with **Alt+C** / **Ctrl+M**, **Alt+X** for shell, **Alt+A** for AI, or **Esc** to hide.",
     },
   ]);
 
   const [activeRunId, setActiveRunId] = useState<string | null>(null);
   const [activeRunKind, setActiveRunKind] = useState<"shell" | "ai" | null>(null);
 
+  const modeRef = useRef<LauncherMode>(mode);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const outputRef = useRef<HTMLDivElement | null>(null);
   const menuAnchorRef = useRef<HTMLDivElement | null>(null);
@@ -163,10 +159,13 @@ export function App() {
     });
   };
 
-const refreshModyuls = async () => {
+  useEffect(() => {
+    modeRef.current = mode;
+  }, [mode]);
+
+  const refreshModyuls = async () => {
     const merged: ModyulInfo[] = [];
 
-    // 1. Built-in Rust plugins
     try {
       const builtIns = await invoke<ModyulInfo[]>("list_plugins");
       merged.push(...builtIns);
@@ -177,7 +176,6 @@ const refreshModyuls = async () => {
       ]);
     }
 
-    // 2. Node.js user modyuls (via JsHostBridge)
     try {
       const jsList = await invoke<JsModyulRaw[]>("list_modyuls");
       for (const m of jsList) {
@@ -206,8 +204,6 @@ const refreshModyuls = async () => {
 
   const handleToggleModyul = async (modyulId: string, nextEnabled: boolean) => {
     try {
-      // await invoke("set_plugin_enabled", { pluginId: modyulId, enabled: nextEnabled });
-
       const isUserModyul = modyuls.some((m) => m.id === modyulId && m.tier === "user");
       if (isUserModyul) {
         await invoke("set_modyul_enabled", { modyulId, enabled: nextEnabled });
@@ -301,6 +297,24 @@ const refreshModyuls = async () => {
     return () => document.removeEventListener("mousedown", onDocMouseDown);
   }, [menuOpen]);
 
+  const switchMode = (nextMode?: LauncherMode) => {
+    setMenuOpen(false);
+    const current = modeRef.current;
+    const target: LauncherMode = nextMode ?? (current === "shell" ? "ai" : "shell");
+    if (target === current) {
+      focusPromptInput();
+      return;
+    }
+
+    modeRef.current = target;
+    setMode(target);
+    setLogs((prev) => [
+      ...prev,
+      { id: crypto.randomUUID(), kind: "system", text: `Mode switched to **${target.toUpperCase()}**` },
+    ]);
+    focusPromptInput();
+  };
+
   useEffect(() => {
     focusPromptInput();
     void refreshModyuls();
@@ -309,6 +323,8 @@ const refreshModyuls = async () => {
     let unlistens: UnlistenFn[] = [];
 
     const onWindowKeyDown = (e: KeyboardEvent) => {
+      if (e.repeat) return;
+
       if (e.key === "Escape") {
         e.preventDefault();
         if (menuOpen) {
@@ -319,6 +335,18 @@ const refreshModyuls = async () => {
       } else if (e.key === "F12") {
         e.preventDefault();
         void handleOpenDevTools();
+      } else if (e.altKey && !e.ctrlKey && !e.shiftKey) {
+        const key = e.key.toLowerCase();
+        if (key === "c") {
+          e.preventDefault();
+          switchMode();
+        } else if (key === "a") {
+          e.preventDefault();
+          switchMode("ai");
+        } else if (key === "x") {
+          e.preventDefault();
+          switchMode("shell");
+        }
       }
     };
 
@@ -419,7 +447,29 @@ const refreshModyuls = async () => {
         }
       });
 
-      const all = [u1, u2, u3, u4, u5, u6, u7, u8];
+      const u9 = await listen<LauncherMode>("launcher://set-mode", (event) => {
+        if (disposed) return;
+        const next = event.payload;
+        if (next === "shell" || next === "ai") {
+          modeRef.current = next;
+          setMode(next);
+          focusPromptInput();
+        }
+      });
+
+      const u10 = await listen<LauncherMode>("launcher://hotkey-mode", (event) => {
+        if (disposed) return;
+        const target = event.payload;
+        if (target !== "shell" && target !== "ai") return;
+
+        if (modeRef.current !== target) {
+          switchMode(target);
+        } else {
+          focusPromptInput();
+        }
+      });
+
+      const all = [u1, u2, u3, u4, u5, u6, u7, u8, u9, u10];
       if (disposed) {
         all.forEach((fn) => fn());
       } else {
@@ -455,22 +505,6 @@ const refreshModyuls = async () => {
         { id: crypto.randomUUID(), kind: "stderr", text: `Failed to toggle window: ${String(err)}` },
       ]);
     }
-  };
-
-  const switchMode = (nextMode?: LauncherMode) => {
-    setMenuOpen(false);
-    const target: LauncherMode = nextMode ?? (mode === "shell" ? "ai" : "shell");
-    if (target === mode) {
-      inputRef.current?.focus();
-      return;
-    }
-
-    setMode(target);
-    setLogs((prev) => [
-      ...prev,
-      { id: crypto.randomUUID(), kind: "system", text: `Mode switched to **${target.toUpperCase()}**` },
-    ]);
-    inputRef.current?.focus();
   };
 
   const handleStopProcess = async () => {
@@ -648,6 +682,8 @@ const refreshModyuls = async () => {
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.repeat) return;
+
     if (e.key === "Escape") {
       e.preventDefault();
       if (menuOpen) {
@@ -658,10 +694,7 @@ const refreshModyuls = async () => {
       return;
     }
 
-    if (
-      (e.altKey && e.key.toLowerCase() === "c") ||
-      (e.ctrlKey && e.key.toLowerCase() === "m")
-    ) {
+    if (e.ctrlKey && e.key.toLowerCase() === "m") {
       e.preventDefault();
       switchMode();
       return;
@@ -746,34 +779,40 @@ const refreshModyuls = async () => {
         </span>
       </div>
 
-      {/* {showModyulDrawer && (
+      {showModyulDrawer && (
         <section aria-label="Modyul manager" className="xct-modyul-drawer">
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              marginBottom: "6px",
-              gap: "8px",
-            }}
-          >
-            <strong>Modyuls ({modyuls.length})</strong>
-            <div style={{ display: "flex", gap: "6px" }}> */}
-              {/* <button
+          <div className="xct-modyul-drawer-header">
+            <strong>
+              Modyuls ({modyuls.filter((p) => p.tier === "user").length} user /{" "}
+              {modyuls.length} total)
+            </strong>
+
+            <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+              <button
                 type="button"
                 className="xct-ctrl-btn"
-                onClick={() => void handleSetAllModyuls(true)}
+                onClick={() => setModyulFilter("all")}
+                style={modyulFilter === "all" ? { color: "var(--bar-fg)" } : undefined}
               >
-                ENABLE ALL
+                ALL
               </button>
               <button
                 type="button"
                 className="xct-ctrl-btn"
-                onClick={() => void handleSetAllModyuls(false)}
+                onClick={() => setModyulFilter("user")}
+                style={modyulFilter === "user" ? { color: "var(--bar-fg)" } : undefined}
               >
-                DISABLE ALL
-              </button> */}
-              {/* <button
+                USER
+              </button>
+              <button
+                type="button"
+                className="xct-ctrl-btn"
+                onClick={() => setModyulFilter("built_in")}
+                style={modyulFilter === "built_in" ? { color: "var(--bar-fg)" } : undefined}
+              >
+                BUILT-IN
+              </button>
+              <button
                 type="button"
                 className="xct-ctrl-btn"
                 onClick={() => void handleReloadModyuls()}
@@ -783,130 +822,53 @@ const refreshModyuls = async () => {
               <button
                 type="button"
                 className="xct-ctrl-btn"
-                onClick={() => void setShowModyulDrawer(false)}
+                onClick={() => setShowModyulDrawer(false)}
               >
                 CLOSE MODYUL DRAWER
               </button>
             </div>
-          </div> */}
-          {showModyulDrawer && (
-            <section aria-label="Modyul manager" className="xct-modyul-drawer">
-              <div className="xct-modyul-drawer-header">
-                <strong>
-                  Modyuls ({modyuls.filter((p) => p.tier === "user").length} user /{" "}
-                  {modyuls.length} total)
-                </strong>
-
-                <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+          </div>
+          <div style={{ display: "flex", flexDirection: "column", gap: "4px", paddingTop: "6px" }}>
+            {modyuls
+              .filter((p) => (modyulFilter === "all" ? true : p.tier === modyulFilter))
+              .map((p) => (
+                <div
+                  key={p.id}
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: "8px",
+                    padding: "3px 6px",
+                    opacity: p.enabled ? 1 : 0.65,
+                  }}
+                >
+                  <span>
+                    <strong>{p.id}</strong>{" "}
+                    <span style={{ color: "var(--bar-muted)" }}>
+                      [{p.tier === "user" ? "USER" : "built-in"}, prio {p.priority}]
+                    </span>{" "}
+                    — {p.name}
+                    {p.commands.length > 0 && (
+                      <span style={{ color: "var(--bar-muted)" }}>
+                        {" "}
+                        ({p.commands.join(", ")})
+                      </span>
+                    )}
+                  </span>
                   <button
                     type="button"
                     className="xct-ctrl-btn"
-                    onClick={() => setModyulFilter("all")}
-                    style={modyulFilter === "all" ? { color: "var(--bar-fg)" } : undefined}
+                    disabled={p.protected}
+                    onClick={() => void handleToggleModyul(p.id, !p.enabled)}
                   >
-                    ALL
-                  </button>
-                  <button
-                    type="button"
-                    className="xct-ctrl-btn"
-                    onClick={() => setModyulFilter("user")}
-                    style={modyulFilter === "user" ? { color: "var(--bar-fg)" } : undefined}
-                  >
-                    USER
-                  </button>
-                  <button
-                    type="button"
-                    className="xct-ctrl-btn"
-                    onClick={() => setModyulFilter("built_in")}
-                    style={modyulFilter === "built_in" ? { color: "var(--bar-fg)" } : undefined}
-                  >
-                    BUILT-IN
-                  </button>
-                  <button
-                    type="button"
-                    className="xct-ctrl-btn"
-                    onClick={() => void handleReloadModyuls()}
-                  >
-                    RELOAD
-                  </button>
-                  <button
-                    type="button"
-                    className="xct-ctrl-btn"
-                    onClick={() => setShowModyulDrawer(false)}
-                  >
-                    CLOSE MODYUL DRAWER
+                    {p.protected ? "LOCKED" : p.enabled ? "ON" : "OFF"}
                   </button>
                 </div>
-              </div>
-              <div style={{ display: "flex", flexDirection: "column", gap: "4px", paddingTop: "6px" }}>
-                {modyuls
-                  .filter((p) => (modyulFilter === "all" ? true : p.tier === modyulFilter))
-                  .map((p) => (
-                    <div
-                      key={p.id}
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "space-between",
-                        gap: "8px",
-                        padding: "3px 6px",
-                        opacity: p.enabled ? 1 : 0.65,
-                      }}
-                    >
-                      <span>
-                        <strong>{p.id}</strong>{" "}
-                        <span style={{ color: "var(--bar-muted)" }}>
-                          [{p.tier === "user" ? "USER" : "built-in"}, prio {p.priority}]
-                        </span>{" "}
-                        — {p.name}
-                        {p.commands.length > 0 && (
-                          <span style={{ color: "var(--bar-muted)" }}>
-                            {" "}
-                            ({p.commands.join(", ")})
-                          </span>
-                        )}
-                      </span>
-                      <button
-                        type="button"
-                        className="xct-ctrl-btn"
-                        disabled={p.protected}
-                        onClick={() => void handleToggleModyul(p.id, !p.enabled)}
-                      >
-                        {p.protected ? "LOCKED" : p.enabled ? "ON" : "OFF"}
-                      </button>
-                    </div>
-                  ))}
-              </div>
-            </section>
-          )}
-
-          {/* <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-            {modyuls.map((p) => (
-              <div
-                key={p.id}
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  padding: "3px 6px",
-                }}
-              >
-                <span>
-                  <strong>{p.id}</strong> [{p.tier}, prio {p.priority}] — {p.name}
-                </span>
-                <button
-                  type="button"
-                  className="xct-ctrl-btn"
-                  disabled={p.protected}
-                  onClick={() => void handleToggleModyul(p.id, !p.enabled)}
-                >
-                  {p.protected ? "LOCKED" : p.enabled ? "ON" : "OFF"}
-                </button>
-              </div>
-            ))}
+              ))}
           </div>
-        </section> */}
-      {/* )} */}
+        </section>
+      )}
 
       <form className="xct-topbar" onSubmit={handleSubmit}>
         <div className="xct-input-wrap">

@@ -8,7 +8,6 @@ use crate::plugins::{
     PluginCallContext, PluginInfo, PluginRegistry, SharedPluginRegistry,
 };
 use crate::state::AppState;
-// use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::menu::{Menu, MenuItem};
@@ -16,40 +15,6 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 use tokio::sync::RwLock;
-// use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-// use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, SendMessageW, WM_GETTEXT};
-
-// fn get_selected_text_windows() -> Result<String, String> {
-//     let hwnd: HWND = unsafe { GetForegroundWindow() };
-
-//     if hwnd.0 == 0 {
-//         return Err("No foreground window found.".to_string());
-//     }
-
-//     let mut buffer: Vec<u16> = vec![0; 4096];
-
-//     let result = unsafe {
-//         SendMessageW(
-//             hwnd,
-//             WM_GETTEXT,
-//             WPARAM(buffer.len()),
-//             LPARAM(buffer.as_mut_ptr() as isize),
-//         )
-//     };
-
-//     if result.0 != 0 {
-//         let end_index = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
-//         String::from_utf16(&buffer[..end_index])
-//             .map_err(|e| format!("Failed decoding UTF-16 text: {e}"))
-//     } else {
-//         Err("Failed to retrieve text selection from foreground window.".to_string())
-//     }
-// }
-
-// #[cfg(target_os = "windows")]
-// fn get_selected_text() -> Result<String, String> {
-//     get_selected_text_windows()
-// }
 
 #[derive(Default)]
 pub struct ToggleGuard(Mutex<Option<Instant>>);
@@ -61,6 +26,21 @@ fn show_and_focus_main(app: &AppHandle) {
         let _ = win.set_focus();
         let _ = app.emit("launcher://focus-input", ());
     }
+}
+
+fn open_in_mode(app: &AppHandle, target_mode: &str) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window("main") {
+        let is_visible = win.is_visible().unwrap_or(false);
+        let is_focused = win.is_focused().unwrap_or(false);
+
+        if is_visible && is_focused {
+            let _ = app.emit("launcher://hotkey-mode", target_mode);
+        } else {
+            show_and_focus_main(app);
+            let _ = app.emit("launcher://set-mode", target_mode);
+        }
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -146,14 +126,6 @@ async fn set_all_plugins_enabled(
     guard.set_all_plugins_enabled(enabled)
 }
 
-// #[tauri::command]
-// async fn reload_plugins(
-//     app: AppHandle,
-//     registry: State<'_, SharedPluginRegistry>,
-// ) -> Result<(), String> {
-//     let mut guard = registry.write().await;
-//     guard.load_all(&app).await
-// }
 #[tauri::command]
 async fn reload_plugins(
     app: AppHandle,
@@ -199,15 +171,9 @@ async fn run_plugin_command(
         let guard = registry.read().await;
         if prog.eq_ignore_ascii_case("help") {
             if let Some(topic) = args.first() {
-                let matched_plugin = {
-                    let guard = registry.read().await;
-                    guard.find_plugin_by_command_or_id(topic).map(|p| {
-                        (
-                            p.invocation(),
-                            p.help(),
-                        )
-                    })
-                };
+                let matched_plugin = guard
+                    .find_plugin_by_command_or_id(topic)
+                    .map(|p| (p.invocation(), p.help()));
 
                 if let Some((inv, h)) = matched_plugin {
                     let _ = app.emit(
@@ -309,22 +275,19 @@ async fn run_plugin_command(
                     );
                 }
             } else {
-                let plugin_lines: Vec<String> = {
-                    let guard = registry.read().await;
-                    guard
-                        .list_plugins()
-                        .into_iter()
-                        .map(|p| {
-                            let status = if p.enabled { "on" } else { "off" };
-                            let cmds = if p.commands.is_empty() {
-                                "-".to_string()
-                            } else {
-                                p.commands.join(", ")
-                            };
-                            format!("[{status}] ({cmds}) — {}", p.help.short)
-                        })
-                        .collect()
-                };
+                let plugin_lines: Vec<String> = guard
+                    .list_plugins()
+                    .into_iter()
+                    .map(|p| {
+                        let status = if p.enabled { "on" } else { "off" };
+                        let cmds = if p.commands.is_empty() {
+                            "-".to_string()
+                        } else {
+                            p.commands.join(", ")
+                        };
+                        format!("[{status}] ({cmds}) — {}", p.help.short)
+                    })
+                    .collect();
 
                 for line in plugin_lines {
                     let _ = app.emit(
@@ -361,29 +324,6 @@ async fn run_plugin_command(
                         }
                     }
                 }
-                // if let Some(bridge) = app.try_state::<JsHostBridge>() {
-                //     let bridge = bridge.inner().clone();
-                //     if let Ok(modyuls) = bridge.list_modyuls().await {
-                //         for m in modyuls {
-                //             let triggers = if m.triggers.is_empty() {
-                //                 "-".to_string()
-                //             } else {
-                //                 m.triggers.join(", ")
-                //             };
-                //             let _ = app.emit(
-                //                 "shell://chunk",
-                //                 crate::plugins::PluginOutputChunk {
-                //                     run_id: run_id.clone(),
-                //                     stream: "stdout".into(),
-                //                     line: format!(
-                //                         "[modyul:{}] ({triggers}) — {}",
-                //                         m.id, m.invocation.usage
-                //                     ),
-                //                 },
-                //             );
-                //         }
-                //     }
-                // }
             }
 
             let _ = app.emit(
@@ -395,39 +335,11 @@ async fn run_plugin_command(
             );
             return Ok(());
         }
-        //      else {
-        //         for p in guard.list_plugins() {
-        //             let status = if p.enabled { "on" } else { "off" };
-        //             let cmds = if p.commands.is_empty() {
-        //                 "-".to_string()
-        //             } else {
-        //                 p.commands.join(", ")
-        //             };
-        //             let _ = app.emit(
-        //                 "shell://chunk",
-        //                 crate::plugins::PluginOutputChunk {
-        //                     run_id: run_id.clone(),
-        //                     stream: "stdout".into(),
-        //                     line: format!("[{status}] ({cmds}) — {}", p.help.short),
-        //                 },
-        //             );
-        //         }
-        //     }
-        //     let _ = app.emit(
-        //         "shell://done",
-        //         crate::plugins::PluginOutputDone {
-        //             run_id,
-        //             code: Some(0),
-        //         },
-        //     );
-        //     return Ok(());
-        // }
 
         guard.resolve_command(prog)
     };
 
     let Some(plugin) = plugin else {
-        // Fallback: try running `prog` as a JS modyul trigger
         if let Some(bridge) = app.try_state::<JsHostBridge>() {
             let json_args: Vec<serde_json::Value> = args
                 .iter()
@@ -502,9 +414,15 @@ pub fn run() {
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, shortcut, event| {
-                    let toggle_shortcut = Shortcut::new(Some(Modifiers::ALT), Code::KeyX);
-                    if event.state() == ShortcutState::Pressed && shortcut == &toggle_shortcut {
-                        let _ = toggle_launcher(app.clone(), app.state::<ToggleGuard>());
+                    let alt_x = Shortcut::new(Some(Modifiers::ALT), Code::KeyX);
+                    let alt_a = Shortcut::new(Some(Modifiers::ALT), Code::KeyA);
+
+                    if event.state() == ShortcutState::Pressed {
+                        if shortcut == &alt_x {
+                            let _ = open_in_mode(app, "shell");
+                        } else if shortcut == &alt_a {
+                            let _ = open_in_mode(app, "ai");
+                        }
                     }
                 })
                 .build(),
@@ -513,9 +431,6 @@ pub fn run() {
             let handle = app.handle().clone();
             let reg_handle = registry_for_setup.clone();
 
-            // let modyuls_dir = std::env::current_dir()
-            //     .map(|d| d.join("modyuls"))
-            //     .unwrap_or_else(|_| PathBuf::from("./modyuls"));
             let modyuls_dir = crate::js_host::find_project_root().join("modyuls");
 
             let js_handle = handle.clone();
@@ -551,8 +466,10 @@ pub fn run() {
 
             #[cfg(desktop)]
             {
-                let toggle_shortcut = Shortcut::new(Some(Modifiers::ALT), Code::KeyX);
-                let _ = app.global_shortcut().register(toggle_shortcut);
+                let alt_x = Shortcut::new(Some(Modifiers::ALT), Code::KeyX);
+                let alt_a = Shortcut::new(Some(Modifiers::ALT), Code::KeyA);
+                let _ = app.global_shortcut().register(alt_x);
+                let _ = app.global_shortcut().register(alt_a);
 
                 let show_item =
                     MenuItem::with_id(app, "toggle", "Toggle XCT (Alt+X)", true, None::<&str>)?;
@@ -565,7 +482,7 @@ pub fn run() {
                     .tooltip("eXeCuTe / XCT Launcher")
                     .on_menu_event(|app, event| match event.id().as_ref() {
                         "toggle" => {
-                            let _ = toggle_launcher(app.clone(), app.state::<ToggleGuard>());
+                            let _ = open_in_mode(app, "shell");
                         }
                         "quit" => {
                             app.exit(0);
@@ -579,10 +496,7 @@ pub fn run() {
                             ..
                         } = event
                         {
-                            let _ = toggle_launcher(
-                                tray.app_handle().clone(),
-                                tray.app_handle().state::<ToggleGuard>(),
-                            );
+                            let _ = open_in_mode(tray.app_handle(), "shell");
                         }
                     });
 
