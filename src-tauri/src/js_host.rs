@@ -201,7 +201,14 @@ impl JsHostBridge {
                         event,
                         payload,
                     }) => {
-                        println!("[modyul:{modyul_id}] {event}: {payload}");
+                        // TODO: make this optional, useful debug info
+                        if event == "view" {
+                            let kind = payload.get("kind").and_then(|v| v.as_str()).unwrap_or("null");
+                            let title = payload.get("title").and_then(|v| v.as_str()).unwrap_or("null");
+                            println!("[modyul:{modyul_id}] {event}: {kind} - {title}");
+                        } else {
+                            println!("[modyul:{modyul_id}] {event}: {payload}");
+                        }
                         let _ = app_reader.emit(
                             "xct://modyul-event",
                             json!({
