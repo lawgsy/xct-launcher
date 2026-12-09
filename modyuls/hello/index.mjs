@@ -2,6 +2,7 @@ import os from "node:os";
 import path from "node:path";
 
 export default {
+  enabled: false,
   triggers: ["greet", "ping"],
 
   invocation: {
