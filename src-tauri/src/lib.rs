@@ -417,12 +417,16 @@ async fn run_plugin_command(
 
             match bridge.trigger(prog, json_args).await {
                 Ok(val) => {
+                    let line = match val {
+                        serde_json::Value::String(s) => s,
+                        other => other.to_string(),
+                    };
                     let _ = app.emit(
                         "shell://chunk",
                         crate::plugins::PluginOutputChunk {
                             run_id: run_id.clone(),
                             stream: "stdout".into(),
-                            line: val.to_string(),
+                            line,
                         },
                     );
                     let _ = app.emit(

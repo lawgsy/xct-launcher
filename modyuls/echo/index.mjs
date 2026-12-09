@@ -32,8 +32,8 @@ export default {
       if (flags.includes("--loud")) {
         message = `**${message.toUpperCase()}**`;
       }
-      ctx.ipc.emitOutput(message);
-      return { echo: message };
+    //   ctx.ipc.emitOutput(message, { trigger, args });
+      return message;
     }
 
   },
